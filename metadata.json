@@ -1,0 +1,6 @@
+{
+  "name": "FloraWell",
+  "description": "Private women's health companion for cycle & pregnancy tracking, wearable trends, AI wellness insights, and zero-knowledge cloud backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

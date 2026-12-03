@@ -1,0 +1,184 @@
+{
+  "entities": {
+    "UserBackupProfile": {
+      "title": "UserBackupProfile",
+      "description": "Zero-knowledge encrypted user backup header and key verification envelope.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "schemaVersion": { "type": "integer", "description": "Backup schema version." },
+        "kdfSaltBase64": { "type": "string", "description": "PBKDF2 salt for client-side passphrase key derivation." },
+        "kdfIterations": { "type": "integer", "description": "PBKDF2 iteration count." },
+        "keyCheckCiphertext": { "type": "string", "description": "Encrypted verification sentinel for passphrase check." },
+        "keyCheckIv": { "type": "string", "description": "AES-GCM IV for key check." },
+        "encryptedProfileBlob": { "type": "string", "description": "Client-encrypted profile settings JSON." },
+        "encryptedProfileIv": { "type": "string", "description": "AES-GCM IV for encrypted profile." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "userId",
+        "schemaVersion",
+        "kdfSaltBase64",
+        "kdfIterations",
+        "keyCheckCiphertext",
+        "keyCheckIv",
+        "encryptedProfileBlob",
+        "encryptedProfileIv",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EncryptedBackupRecord": {
+      "title": "EncryptedBackupRecord",
+      "description": "Zero-knowledge ciphertext envelope for a single health log, cycle record, or pregnancy event with LWW tombstone support.",
+      "type": "object",
+      "properties": {
+        "recordType": { "type": "string", "enum": ["HEALTH_LOG", "CYCLE_RECORD", "PREGNANCY_EVENT"] },
+        "ciphertext": { "type": "string", "description": "Base64 AES-256-GCM ciphertext." },
+        "iv": { "type": "string", "description": "Base64 12-byte GCM IV." },
+        "salt": { "type": "string", "description": "Base64 key derivation salt." },
+        "kdfIterations": { "type": "integer", "description": "PBKDF2 iteration count." },
+        "clientUpdatedAtMs": { "type": "integer", "description": "Client LWW monotonic update epoch milliseconds." },
+        "deletedAtMs": { "type": "integer", "description": "Optional soft-delete tombstone epoch milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "recordType",
+        "ciphertext",
+        "iv",
+        "salt",
+        "kdfIterations",
+        "clientUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityAuthoredRef": {
+      "title": "CommunityAuthoredRef",
+      "description": "Private user-scoped ownership proof linking a user to their anonymous community posts/replies without exposing UID publicly.",
+      "type": "object",
+      "properties": {
+        "targetId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["POST", "REPLY"] },
+        "postToken": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetId", "targetType", "postToken", "createdAt"]
+    },
+    "CommunityRateLimit": {
+      "title": "CommunityRateLimit",
+      "description": "Private user-scoped anti-spam cooldown marker.",
+      "type": "object",
+      "properties": {
+        "lastPostAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lastPostAt"]
+    },
+    "BlockedToken": {
+      "title": "BlockedToken",
+      "description": "Private user-scoped blocked anonymous post/author token.",
+      "type": "object",
+      "properties": {
+        "postToken": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postToken", "createdAt"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Public anonymous community post containing zero user UID or PII.",
+      "type": "object",
+      "properties": {
+        "postToken": { "type": "string" },
+        "postAlias": { "type": "string" },
+        "avatarHueIndex": { "type": "integer" },
+        "topic": { "type": "string", "enum": ["CYCLE", "PREGNANCY", "NUTRITION", "WELLNESS", "POSTPARTUM"] },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "supportCount": { "type": "integer" },
+        "replyCount": { "type": "integer" },
+        "reportCount": { "type": "integer" },
+        "hiddenByModeration": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "postToken",
+        "postAlias",
+        "avatarHueIndex",
+        "topic",
+        "title",
+        "body",
+        "supportCount",
+        "replyCount",
+        "reportCount",
+        "hiddenByModeration",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityReply": {
+      "title": "CommunityReply",
+      "description": "Public anonymous reply under a community post containing zero user UID.",
+      "type": "object",
+      "properties": {
+        "replyToken": { "type": "string" },
+        "replyAlias": { "type": "string" },
+        "body": { "type": "string" },
+        "hiddenByModeration": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["replyToken", "replyAlias", "body", "hiddenByModeration", "createdAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "User-submitted UGC moderation report for Play compliance.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["POST", "REPLY"] },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string", "enum": ["HARASSMENT", "MEDICAL_MISINFO", "SPAM", "SELF_HARM", "PII"] },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "targetType", "targetId", "reason", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserBackupProfile" },
+      "description": "Private user zero-knowledge backup header."
+    },
+    "/users/{userId}/encrypted_backups/{recordId}": {
+      "schema": { "$ref": "#/entities/EncryptedBackupRecord" },
+      "description": "User-isolated encrypted health records."
+    },
+    "/users/{userId}/community_authored/{targetId}": {
+      "schema": { "$ref": "#/entities/CommunityAuthoredRef" },
+      "description": "Private authorship mapping for anonymous community posts/replies."
+    },
+    "/users/{userId}/community_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/CommunityRateLimit" },
+      "description": "Private community anti-spam rate-limit document."
+    },
+    "/users/{userId}/blocked_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/BlockedToken" },
+      "description": "Private blocked anonymous post/author tokens."
+    },
+    "/community_posts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Anonymous moderated community posts."
+    },
+    "/community_posts/{postId}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/CommunityReply" },
+      "description": "Anonymous replies on community posts."
+    },
+    "/moderation_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "UGC abuse and safety reports."
+    }
+  }
+}

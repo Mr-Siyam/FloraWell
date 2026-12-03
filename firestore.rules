@@ -1,0 +1,308 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidUserBackupProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100 &&
+             data.kdfSaltBase64 is string && data.kdfSaltBase64.size() >= 8 && data.kdfSaltBase64.size() <= 128 &&
+             data.kdfIterations is int && data.kdfIterations >= 10000 && data.kdfIterations <= 1000000 &&
+             data.keyCheckCiphertext is string && data.keyCheckCiphertext.size() >= 8 && data.keyCheckCiphertext.size() <= 512 &&
+             data.keyCheckIv is string && data.keyCheckIv.size() >= 8 && data.keyCheckIv.size() <= 64 &&
+             data.encryptedProfileBlob is string && data.encryptedProfileBlob.size() >= 4 && data.encryptedProfileBlob.size() <= 65536 &&
+             data.encryptedProfileIv is string && data.encryptedProfileIv.size() >= 8 && data.encryptedProfileIv.size() <= 64 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEncryptedBackupRecord(data) {
+      return data.recordType in ['HEALTH_LOG', 'CYCLE_RECORD', 'PREGNANCY_EVENT'] &&
+             data.ciphertext is string && data.ciphertext.size() >= 4 && data.ciphertext.size() <= 65536 &&
+             data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64 &&
+             data.salt is string && data.salt.size() >= 4 && data.salt.size() <= 128 &&
+             data.kdfIterations is int && data.kdfIterations >= 10000 && data.kdfIterations <= 1000000 &&
+             data.clientUpdatedAtMs is int && data.clientUpdatedAtMs > 0 &&
+             (!('deletedAtMs' in data) || (data.deletedAtMs is int && data.deletedAtMs > 0)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCommunityAuthoredRef(data) {
+      return data.targetId is string && isValidId(data.targetId) &&
+             data.targetType in ['POST', 'REPLY'] &&
+             data.postToken is string && data.postToken.size() >= 8 && data.postToken.size() <= 64 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidBlockedToken(data) {
+      return data.postToken is string && data.postToken.size() >= 8 && data.postToken.size() <= 64 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCommunityPost(data) {
+      return !('authorUid' in data) &&
+             !('userId' in data) &&
+             data.postToken is string && data.postToken.size() >= 8 && data.postToken.size() <= 64 &&
+             data.postAlias is string && data.postAlias.size() >= 3 && data.postAlias.size() <= 48 &&
+             data.avatarHueIndex is int && data.avatarHueIndex >= 0 && data.avatarHueIndex <= 7 &&
+             data.topic in ['CYCLE', 'PREGNANCY', 'NUTRITION', 'WELLNESS', 'POSTPARTUM'] &&
+             data.title is string && data.title.size() >= 4 && data.title.size() <= 140 &&
+             data.body is string && data.body.size() >= 10 && data.body.size() <= 2000 &&
+             data.supportCount is int && data.supportCount >= 0 &&
+             data.replyCount is int && data.replyCount >= 0 &&
+             data.reportCount is int && data.reportCount >= 0 &&
+             data.hiddenByModeration is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCommunityReply(data) {
+      return !('authorUid' in data) &&
+             !('userId' in data) &&
+             data.replyToken is string && data.replyToken.size() >= 8 && data.replyToken.size() <= 64 &&
+             data.replyAlias is string && data.replyAlias.size() >= 3 && data.replyAlias.size() <= 48 &&
+             data.body is string && data.body.size() >= 2 && data.body.size() <= 1000 &&
+             data.hiddenByModeration is bool &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidModerationReport(data) {
+      return data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
+             data.targetType in ['POST', 'REPLY'] &&
+             data.targetId is string && isValidId(data.targetId) &&
+             data.reason in ['HARASSMENT', 'MEDICAL_MISINFO', 'SPAM', 'SELF_HARM', 'PII'] &&
+             data.details is string && data.details.size() <= 400 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    match /users/{userId} {
+      allow get, list: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'schemaVersion', 'kdfSaltBase64', 'kdfIterations',
+                         'keyCheckCiphertext', 'keyCheckIv', 'encryptedProfileBlob',
+                         'encryptedProfileIv', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'schemaVersion', 'kdfSaltBase64', 'kdfIterations',
+                         'keyCheckCiphertext', 'keyCheckIv', 'encryptedProfileBlob',
+                         'encryptedProfileIv', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserBackupProfile(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserBackupProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'schemaVersion', 'kdfSaltBase64', 'kdfIterations',
+                         'keyCheckCiphertext', 'keyCheckIv', 'encryptedProfileBlob',
+                         'encryptedProfileIv', 'updatedAt'
+                       ]);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /encrypted_backups/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(recordId) &&
+                         incoming().keys().hasAll([
+                           'recordType', 'ciphertext', 'iv', 'salt',
+                           'kdfIterations', 'clientUpdatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'recordType', 'ciphertext', 'iv', 'salt',
+                           'kdfIterations', 'clientUpdatedAtMs', 'deletedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidEncryptedBackupRecord(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(recordId) &&
+                         isValidEncryptedBackupRecord(incoming()) &&
+                         incoming().recordType == existing().recordType &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'ciphertext', 'iv', 'salt', 'kdfIterations',
+                           'clientUpdatedAtMs', 'deletedAtMs', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /community_authored/{targetId} {
+        allow get: if isOwner(userId) && isValidId(targetId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(targetId) &&
+                         incoming().targetId == targetId &&
+                         incoming().keys().hasAll(['targetId', 'targetType', 'postToken', 'createdAt']) &&
+                         incoming().keys().hasOnly(['targetId', 'targetType', 'postToken', 'createdAt']) &&
+                         isValidCommunityAuthoredRef(incoming());
+        allow delete: if isOwner(userId) && isValidId(targetId);
+      }
+
+      match /community_meta/{metaId} {
+        allow get: if isOwner(userId) && metaId == 'rate_limit';
+        allow create: if isOwner(userId) &&
+                         metaId == 'rate_limit' &&
+                         incoming().keys().hasAll(['lastPostAt']) &&
+                         incoming().keys().hasOnly(['lastPostAt']) &&
+                         isValidTimestamp(incoming().lastPostAt);
+        allow update: if isOwner(userId) &&
+                         metaId == 'rate_limit' &&
+                         incoming().keys().hasAll(['lastPostAt']) &&
+                         incoming().keys().hasOnly(['lastPostAt']) &&
+                         isValidTimestamp(incoming().lastPostAt) &&
+                         request.time >= existing().lastPostAt + duration.value(5, 's');
+        allow delete: if isOwner(userId) && metaId == 'rate_limit';
+      }
+
+      match /blocked_tokens/{tokenId} {
+        allow get: if isOwner(userId) && isValidId(tokenId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(tokenId) &&
+                         incoming().keys().hasAll(['postToken', 'createdAt']) &&
+                         incoming().keys().hasOnly(['postToken', 'createdAt']) &&
+                         isValidBlockedToken(incoming());
+        allow delete: if isOwner(userId) && isValidId(tokenId);
+      }
+    }
+
+    match /community_posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && existing().hiddenByModeration == false;
+      allow list: if isSignedIn() && existing().hiddenByModeration == false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(postId) &&
+                       incoming().keys().hasAll([
+                         'postToken', 'postAlias', 'avatarHueIndex', 'topic', 'title',
+                         'body', 'supportCount', 'replyCount', 'reportCount',
+                         'hiddenByModeration', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'postToken', 'postAlias', 'avatarHueIndex', 'topic', 'title',
+                         'body', 'supportCount', 'replyCount', 'reportCount',
+                         'hiddenByModeration', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCommunityPost(incoming()) &&
+                       incoming().supportCount == 0 &&
+                       incoming().replyCount == 0 &&
+                       incoming().reportCount == 0 &&
+                       incoming().hiddenByModeration == false &&
+                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(postId)) &&
+                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(postId)).data.postToken == incoming().postToken &&
+                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_meta/rate_limit);
+
+      allow update: if isSignedIn() &&
+                       isValidId(postId) &&
+                       isValidCommunityPost(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().postToken == existing().postToken &&
+                       incoming().postAlias == existing().postAlias &&
+                       incoming().avatarHueIndex == existing().avatarHueIndex && (
+                         (
+                           // Action 1: Community support/reply/report counter update
+                           incoming().topic == existing().topic &&
+                           incoming().title == existing().title &&
+                           incoming().body == existing().body &&
+                           incoming().supportCount >= existing().supportCount &&
+                           incoming().supportCount <= existing().supportCount + 1 &&
+                           incoming().replyCount >= existing().replyCount &&
+                           incoming().replyCount <= existing().replyCount + 1 &&
+                           incoming().reportCount >= existing().reportCount &&
+                           incoming().reportCount <= existing().reportCount + 1 &&
+                           (
+                             incoming().hiddenByModeration == existing().hiddenByModeration ||
+                             (incoming().reportCount >= 3 && incoming().hiddenByModeration == true)
+                           ) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'supportCount', 'replyCount', 'reportCount', 'hiddenByModeration', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           // Action 2: Anonymous author edit verified via private ownership doc
+                           exists(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(postId)) &&
+                           incoming().supportCount == existing().supportCount &&
+                           incoming().replyCount == existing().replyCount &&
+                           incoming().reportCount == existing().reportCount &&
+                           incoming().hiddenByModeration == existing().hiddenByModeration &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'topic', 'title', 'body', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(postId) &&
+                       exists(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(postId));
+
+      match /replies/{replyId} {
+        allow get: if isSignedIn() && isValidId(replyId) && existing().hiddenByModeration == false;
+        allow list: if isSignedIn() && existing().hiddenByModeration == false;
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(replyId) &&
+                         incoming().keys().hasAll([
+                           'replyToken', 'replyAlias', 'body', 'hiddenByModeration', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'replyToken', 'replyAlias', 'body', 'hiddenByModeration', 'createdAt'
+                         ]) &&
+                         isValidCommunityReply(incoming()) &&
+                         incoming().hiddenByModeration == false &&
+                         exists(/databases/$(database)/documents/community_posts/$(postId)) &&
+                         existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId)) &&
+                         getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId)).data.postToken == incoming().replyToken;
+        allow delete: if isSignedIn() &&
+                         isValidId(replyId) &&
+                         exists(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId));
+      }
+    }
+
+    match /moderation_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().reporterUid == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       incoming().keys().hasAll([
+                         'reporterUid', 'targetType', 'targetId', 'reason', 'details', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reporterUid', 'targetType', 'targetId', 'reason', 'details', 'createdAt'
+                       ]) &&
+                       isValidModerationReport(incoming()) &&
+                       incoming().reporterUid == request.auth.uid;
+    }
+  }
+}

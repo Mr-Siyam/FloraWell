@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-florawel-07ff91b0-24c4-44a8-9e78-bd224a43b819</string>
+    <string name="recaptcha_site_key" translatable="false">6Leilz4uAAAAAE8UU4o9SsvmwPgVffi0_vCRzdVv</string>
+</resources>

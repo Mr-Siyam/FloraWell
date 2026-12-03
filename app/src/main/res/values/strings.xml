@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">FloraWell</string>
+    <string name="discreet_app_name">Daily Notes</string>
+    <string name="widget_description">Private daily wellness and goal progress summary.</string>
+    <string name="notification_channel_tips_name">Daily Wellness Tips</string>
+    <string name="notification_channel_tips_desc">Gentle daily wellness and rhythm reminders with lock-screen privacy.</string>
+    <string name="notification_channel_goals_name">Daily Goals &amp; Reminders</string>
+    <string name="notification_channel_goals_desc">Hydration, medication, and daily check-in reminders.</string>
+</resources>
