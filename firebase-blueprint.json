@@ -34,7 +34,7 @@
       "description": "Zero-knowledge ciphertext envelope for a single health log, cycle record, or pregnancy event with LWW tombstone support.",
       "type": "object",
       "properties": {
-        "recordType": { "type": "string", "enum": ["HEALTH_LOG", "CYCLE_RECORD", "PREGNANCY_EVENT"] },
+        "recordType": { "type": "string", "enum": ["HEALTH_LOG", "CYCLE_RECORD", "PREGNANCY_EVENT", "WEARABLE_METRIC", "APPOINTMENT"] },
         "ciphertext": { "type": "string", "description": "Base64 AES-256-GCM ciphertext." },
         "iv": { "type": "string", "description": "Base64 12-byte GCM IV." },
         "salt": { "type": "string", "description": "Base64 key derivation salt." },
@@ -48,8 +48,6 @@
         "recordType",
         "ciphertext",
         "iv",
-        "salt",
-        "kdfIterations",
         "clientUpdatedAtMs",
         "createdAt",
         "updatedAt"
@@ -62,6 +60,7 @@
       "properties": {
         "targetId": { "type": "string" },
         "targetType": { "type": "string", "enum": ["POST", "REPLY"] },
+        "postId": { "type": "string" },
         "postToken": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },

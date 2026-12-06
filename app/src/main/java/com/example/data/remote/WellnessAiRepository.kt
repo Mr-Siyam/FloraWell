@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.BuildConfig
 import com.example.domain.AnonymizedWellnessSummary
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -33,6 +34,31 @@ data class PersonalizedWellnessCard(
 object AiModelConfigProvider {
     private const val DEFAULT_PRIMARY_MODEL = "gemini-4-hydrogen"
     private const val DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+
+    fun initRemoteConfigDefaultsAndFetch() {
+        try {
+            val rc = Firebase.remoteConfig
+            rc.setDefaultsAsync(
+                mapOf(
+                    "ai_primary_model" to DEFAULT_PRIMARY_MODEL,
+                    "ai_fallback_model" to DEFAULT_FALLBACK_MODEL,
+                    "feature_community_enabled" to BuildConfig.ENABLE_COMMUNITY
+                )
+            )
+            rc.fetchAndActivate()
+        } catch (e: Exception) {
+            Log.w("AiModelConfigProvider", "Remote Config initialization skipped: ${e::class.simpleName}")
+        }
+    }
+
+    fun isCommunityEnabled(): Boolean {
+        if (!BuildConfig.ENABLE_COMMUNITY) return false
+        return try {
+            Firebase.remoteConfig.getBoolean("feature_community_enabled")
+        } catch (_: Exception) {
+            BuildConfig.ENABLE_COMMUNITY
+        }
+    }
 
     fun getPrimaryModelName(): String {
         return try {
@@ -84,21 +110,19 @@ class WellnessAiRepository {
         }
     }
 
-    private val primaryModel by lazy {
+    private fun createPrimaryModel(): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = AiModelConfigProvider.getPrimaryModelName(),
             generationConfig = buildConfig(ThinkingLevel.LOW),
             systemInstruction = systemPrompt
         )
-    }
 
-    private val fallbackModel by lazy {
+    private fun createFallbackModel(): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = AiModelConfigProvider.getFallbackModelName(),
             generationConfig = buildConfig(ThinkingLevel.MINIMAL),
             systemInstruction = systemPrompt
         )
-    }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -117,17 +141,17 @@ class WellnessAiRepository {
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(createPrimaryModel()) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; failing over to fallback", e)
+            Log.w(TAG, "Primary model timed out; failing over to fallback: ${e::class.simpleName}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model transient failure; failing over to fallback", e)
+            Log.w(TAG, "Primary model transient failure; failing over to fallback: ${e::class.simpleName}")
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(createFallbackModel()) }
     }
 
     suspend fun generatePersonalizedInsight(
@@ -180,12 +204,12 @@ class WellnessAiRepository {
                 )
             )
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "AI insight timed out after fallback", e)
+            Log.e(TAG, "AI insight timed out after fallback: ${e::class.simpleName}")
             Result.failure(Exception("AI insight request timed out. Please try again."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "AI insight generation failed", e)
+            Log.e(TAG, "AI insight generation failed: ${e::class.simpleName}")
             Result.failure(e)
         }
     }

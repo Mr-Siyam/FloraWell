@@ -15,6 +15,9 @@
 .cxx
 local.properties
 .env
+keystore.properties
+*.jks
+*.keystore
+my-upload-key*
 debug.keystore
 *-debug.log
-

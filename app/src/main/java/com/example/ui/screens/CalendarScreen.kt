@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.HealthLogEntity
+import com.example.domain.CyclePredictionEngine
 import com.example.domain.EpochDateUtil
 import com.example.domain.FlowLevel
 import com.example.domain.UnitFormatters
@@ -215,17 +216,25 @@ fun CalendarScreen(
             ) {
                 LegendChip("Logged Flow", MenstrualCrimson.copy(alpha = 0.3f))
                 LegendChip("Predicted Period", MenstrualCrimson.copy(alpha = 0.12f))
-                LegendChip("Ovulatory Est.", OvulatoryAmber.copy(alpha = 0.25f))
+                if (ovulationDay != null) {
+                    LegendChip("Ovulatory Est.", OvulatoryAmber.copy(alpha = 0.25f))
+                }
             }
 
             if (state.prefs.lifeStage.supportsCyclePrediction && predStart != null) {
+                val periodSummary = CyclePredictionEngine.formatPeriodEstimateSummary(
+                    nextPeriodStartEpochDay = predStart,
+                    confidenceRangeDays = state.prediction.confidenceRangeDays,
+                    todayEpochDay = today,
+                    useShortDate = true
+                ) ?: ""
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            "Next Period Estimate: ${EpochDateUtil.formatShortDate(predStart)} (±${state.prediction.confidenceRangeDays} days)",
+                            periodSummary,
                             style = MaterialTheme.typography.titleSmall
                         )
                         Text(

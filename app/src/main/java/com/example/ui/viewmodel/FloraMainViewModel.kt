@@ -9,15 +9,22 @@ import com.example.data.local.CycleStartEntity
 import com.example.data.local.HealthDao
 import com.example.data.local.HealthDatabase
 import com.example.data.local.HealthLogEntity
+import com.example.data.local.ProfileEntity
 import com.example.data.local.UserPreferences
 import com.example.data.local.UserPreferencesStore
 import com.example.data.local.WearableMetricEntity
+import com.example.data.remote.AiModelConfigProvider
 import com.example.data.remote.AuthManager
 import com.example.data.remote.BackupProfilePayload
 import com.example.data.remote.PersonalizedWellnessCard
 import com.example.data.remote.SyncSummary
 import com.example.data.remote.WellnessAiRepository
 import com.example.data.remote.ZeroKnowledgeSyncRepository
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.auth
+import com.example.domain.AiQuotaDecision
+import com.example.domain.AiUsageQuotaPolicy
 import com.example.domain.AnonymizedWellnessSummary
 import com.example.domain.ClinicalRedFlag
 import com.example.domain.ContractionEntry
@@ -75,6 +82,7 @@ sealed interface CloudSyncUiState {
 }
 
 data class FloraDashboardState(
+    val prefsLoaded: Boolean = false,
     val vaultStatus: VaultKeyStatus = VaultKeyStatus.READY,
     val dbReady: Boolean = false,
     val isAppLocked: Boolean = false,
@@ -95,7 +103,7 @@ data class FloraDashboardState(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class FloraMainViewModel @JvmOverloads constructor(
+class FloraMainViewModel(
     application: Application
 ) : AndroidViewModel(application) {
 
@@ -107,6 +115,7 @@ class FloraMainViewModel @JvmOverloads constructor(
     private val json = Json { ignoreUnknownKeys = true }
 
     private val daoFlow = MutableStateFlow<HealthDao?>(null)
+    private val prefsLoadedFlow = MutableStateFlow(false)
     private val vaultStatusFlow = MutableStateFlow(VaultKeyStatus.READY)
     private val appLockedFlow = MutableStateFlow(false)
     private val activeRedFlagsFlow = MutableStateFlow<List<ClinicalRedFlag>>(emptyList())
@@ -119,8 +128,15 @@ class FloraMainViewModel @JvmOverloads constructor(
     private val _cloudSyncState = MutableStateFlow<CloudSyncUiState>(CloudSyncUiState.Idle)
     val cloudSyncState: StateFlow<CloudSyncUiState> = _cloudSyncState.asStateFlow()
 
-    val prefsFlow: StateFlow<UserPreferences> = prefsStore.preferencesFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
+    private val profileFlow = daoFlow.flatMapLatest { dao ->
+        dao?.observeProfile() ?: flowOf(null)
+    }
+
+    val prefsFlow: StateFlow<UserPreferences> = combine(
+        prefsStore.preferencesFlow,
+        profileFlow,
+        ::mergePrefs
+    ).stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
 
     private val logsFlow = daoFlow.flatMapLatest { dao ->
         dao?.observeActiveLogs() ?: flowOf(emptyList())
@@ -142,10 +158,10 @@ class FloraMainViewModel @JvmOverloads constructor(
         combine(logsFlow, cyclesFlow, wearablesFlow, appointmentsFlow) { logs, cycles, wearables, appts ->
             listOf(logs, cycles, wearables, appts)
         },
-        combine(activeRedFlagsFlow, hcGrantedFlow, hcMessageFlow) { flags, hcGranted, hcMsg ->
-            Triple(flags, hcGranted, hcMsg)
+        combine(activeRedFlagsFlow, hcGrantedFlow, hcMessageFlow, prefsLoadedFlow) { flags, hcGranted, hcMsg, loaded ->
+            listOf(flags, hcGranted, hcMsg, loaded)
         }
-    ) { core, dataLists, statusTriple ->
+    ) { core, dataLists, statusList ->
         val dbReady = core[0] as Boolean
         val vStatus = core[1] as VaultKeyStatus
         val locked = core[2] as Boolean
@@ -159,6 +175,12 @@ class FloraMainViewModel @JvmOverloads constructor(
         val wearables = dataLists[2] as List<WearableMetricEntity>
         @Suppress("UNCHECKED_CAST")
         val appts = dataLists[3] as List<AppointmentEntity>
+
+        @Suppress("UNCHECKED_CAST")
+        val redFlags = statusList[0] as List<ClinicalRedFlag>
+        val hcGranted = statusList[1] as Boolean
+        val hcMsg = statusList[2] as String?
+        val loaded = statusList[3] as Boolean
 
         val bbtCombined = buildList {
             logs.forEach { if (it.bbtCelsius != null) add(it.epochDay to it.bbtCelsius) }
@@ -185,6 +207,7 @@ class FloraMainViewModel @JvmOverloads constructor(
         } else WellnessLibrary.articles
 
         FloraDashboardState(
+            prefsLoaded = loaded,
             vaultStatus = vStatus,
             dbReady = dbReady,
             isAppLocked = locked,
@@ -195,23 +218,34 @@ class FloraMainViewModel @JvmOverloads constructor(
             appointments = appts,
             prediction = prediction,
             pregnancyMilestone = milestone,
-            activeRedFlags = statusTriple.first,
+            activeRedFlags = redFlags,
             wellnessArticles = visibleArticles,
             healthConnectAvailability = healthConnectRepo.checkAvailability(),
-            healthConnectGranted = statusTriple.second,
-            healthConnectSyncMessage = statusTriple.third
+            healthConnectGranted = hcGranted,
+            healthConnectSyncMessage = hcMsg
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), FloraDashboardState())
 
     init {
         initializeVault()
         refreshHealthConnectStatus()
-        viewModelScope.launch {
-            val initialPrefs = prefsStore.preferencesFlow.first()
-            if (initialPrefs.biometricLockEnabled) {
-                appLockedFlow.value = true
-            }
-        }
+    }
+
+    private fun mergePrefs(settings: UserPreferences, profile: ProfileEntity?): UserPreferences {
+        if (profile == null) return settings
+        val stage = enumValues<LifeStage>().firstOrNull { it.name == profile.lifeStage }
+            ?: LifeStage.REGULAR_CYCLE
+        return settings.copy(
+            onboardingCompleted = profile.onboardingCompleted,
+            gdprConsentAcceptedAt = profile.gdprConsentAcceptedAt,
+            usHealthConsentAcceptedAt = profile.usHealthConsentAcceptedAt,
+            aiConsentGranted = profile.aiConsentGranted,
+            communityTosAccepted = profile.communityTosAccepted,
+            lifeStage = stage,
+            pregnancyLmpEpochDay = profile.pregnancyLmpEpochDay,
+            pregnancyDueEpochDay = profile.pregnancyDueEpochDay,
+            hidePregnancyContent = profile.hidePregnancyContent
+        )
     }
 
     private fun initializeVault() {
@@ -220,18 +254,40 @@ class FloraMainViewModel @JvmOverloads constructor(
             vaultStatusFlow.value = status
             if (passphrase != null && status == VaultKeyStatus.READY) {
                 val db = HealthDatabase.getInstance(appContext, passphrase)
-                daoFlow.value = db.healthDao()
+                val dao = db.healthDao()
+                prefsStore.migrateSensitiveProfileToRoomIfNeeded(dao)
+                daoFlow.value = dao
             }
+            val initialSettings = prefsStore.preferencesFlow.first()
+            if (initialSettings.biometricLockEnabled) {
+                appLockedFlow.value = true
+            }
+            prefsLoadedFlow.value = true
+        }
+    }
+
+    private suspend fun updateProfile(transform: (ProfileEntity) -> ProfileEntity) {
+        val dao = daoFlow.value ?: return
+        withContext(Dispatchers.IO) {
+            val current = dao.getProfile() ?: ProfileEntity(id = 1)
+            dao.upsertProfile(transform(current).copy(id = 1, updatedAt = System.currentTimeMillis()))
         }
     }
 
     fun recoverLocalVaultFresh() {
         viewModelScope.launch(Dispatchers.IO) {
-            HealthDatabase.closeAndClearInstance()
-            appContext.deleteDatabase(HealthDatabase.DB_NAME)
-            val freshKey = cryptoVault.resetLocalKeystoreAndGenerateFreshDbKey()
-            vaultStatusFlow.value = VaultKeyStatus.READY
-            daoFlow.value = HealthDatabase.getInstance(appContext, freshKey).healthDao()
+            runCatching {
+                HealthDatabase.closeAndClearInstance()
+                appContext.deleteDatabase(HealthDatabase.DB_NAME)
+                val freshKey = cryptoVault.resetLocalKeystoreAndGenerateFreshDbKey()
+                val freshDao = HealthDatabase.getInstance(appContext, freshKey).healthDao()
+                prefsStore.migrateSensitiveProfileToRoomIfNeeded(freshDao)
+                vaultStatusFlow.value = VaultKeyStatus.READY
+                daoFlow.value = freshDao
+                prefsLoadedFlow.value = true
+            }.onFailure {
+                vaultStatusFlow.value = VaultKeyStatus.KEYSTORE_UNAVAILABLE
+            }
         }
     }
 
@@ -256,46 +312,83 @@ class FloraMainViewModel @JvmOverloads constructor(
         goalReminders: Boolean
     ) {
         viewModelScope.launch {
-            prefsStore.completeOnboarding(
-                lifeStage = lifeStage,
+            val nowMs = System.currentTimeMillis()
+            val due = if (lifeStage.isPregnancyStage) pregnancyDueEpochDay else null
+            val lmp = due?.minus(280L)
+            prefsStore.saveNonSensitiveOnboardingSettings(
                 cycleLength = cycleLength,
                 periodLength = periodLength,
-                pregnancyDueEpochDay = pregnancyDueEpochDay,
                 unitSystem = unitSystem,
                 biometricLock = biometricLock,
                 dailyTips = dailyTips,
                 goalReminders = goalReminders
             )
+            updateProfile {
+                it.copy(
+                    onboardingCompleted = true,
+                    gdprConsentAcceptedAt = nowMs,
+                    usHealthConsentAcceptedAt = nowMs,
+                    lifeStage = lifeStage.name,
+                    pregnancyDueEpochDay = due,
+                    pregnancyLmpEpochDay = lmp,
+                    hidePregnancyContent = if (lifeStage.isPregnancyStage) false else it.hidePregnancyContent
+                )
+            }
             // Seed current cycle start if cycle-tracking stage and no starts logged yet
             val dao = daoFlow.value
             if (dao != null && !lifeStage.isPregnancyStage) {
-                val existing = dao.observeActiveCycleStarts().first()
+                val existing = withContext(Dispatchers.IO) { dao.observeActiveCycleStarts().first() }
                 if (existing.isEmpty()) {
-                    dao.upsertCycleStart(
-                        CycleStartEntity(
-                            id = "cyc_${UUID.randomUUID().toString().take(8)}",
-                            startEpochDay = EpochDateUtil.todayEpochDay() - 4L,
-                            periodDays = periodLength
+                    withContext(Dispatchers.IO) {
+                        dao.upsertCycleStart(
+                            CycleStartEntity(
+                                id = "cyc_${UUID.randomUUID().toString().take(8)}",
+                                startEpochDay = EpochDateUtil.todayEpochDay() - 4L,
+                                periodDays = periodLength
+                            )
                         )
-                    )
+                    }
                 }
             }
+            val currentSettings = prefsFlow.value
             WellnessNotificationScheduler.reschedule(
                 context = appContext,
                 dailyTipsEnabled = dailyTips,
                 goalRemindersEnabled = goalReminders,
-                medReminderEnabled = false,
-                contraceptionEnabled = false,
-                tipHour = 9
+                medReminderEnabled = currentSettings.medReminderEnabled,
+                contraceptionEnabled = currentSettings.contraceptionReminderEnabled,
+                tipHour = currentSettings.reminderHour,
+                medReminderHour = currentSettings.medReminderHour
             )
+            refreshWidget()
         }
     }
 
     fun switchLifeStage(newStage: LifeStage, dueEpochDay: Long? = null) {
         viewModelScope.launch {
-            prefsStore.setLifeStage(newStage, hidePregnancy = if (newStage.isPregnancyStage) false else null)
-            if (newStage.isPregnancyStage && dueEpochDay != null) {
-                prefsStore.setPregnancyDates(dueEpochDay)
+            updateProfile { current ->
+                val nextDue = if (newStage.isPregnancyStage && dueEpochDay != null) dueEpochDay else current.pregnancyDueEpochDay
+                val nextLmp = if (newStage.isPregnancyStage && dueEpochDay != null) dueEpochDay - 280L else current.pregnancyLmpEpochDay
+                val nextHidePreg = if (newStage.isPregnancyStage) false else current.hidePregnancyContent
+                current.copy(
+                    lifeStage = newStage.name,
+                    pregnancyDueEpochDay = nextDue,
+                    pregnancyLmpEpochDay = nextLmp,
+                    hidePregnancyContent = nextHidePreg
+                )
+            }
+            refreshWidget()
+        }
+    }
+
+    fun updatePregnancyDueDate(dueEpochDay: Long) {
+        viewModelScope.launch {
+            updateProfile { current ->
+                current.copy(
+                    pregnancyDueEpochDay = dueEpochDay,
+                    pregnancyLmpEpochDay = dueEpochDay - 280L,
+                    hidePregnancyContent = false
+                )
             }
             refreshWidget()
         }
@@ -312,11 +405,15 @@ class FloraMainViewModel @JvmOverloads constructor(
                     daoFlow.value?.erasePregnancyLogs()
                 }
             }
-            prefsStore.clearPregnancyDates(hidePregnancyContent = hidePregnancyContent)
-            prefsStore.setLifeStage(
-                if (isLiveBirth) LifeStage.POSTPARTUM else LifeStage.RECOVERY,
-                hidePregnancy = hidePregnancyContent
-            )
+            val nextStage = if (isLiveBirth) LifeStage.POSTPARTUM else LifeStage.RECOVERY
+            updateProfile {
+                it.copy(
+                    lifeStage = nextStage.name,
+                    pregnancyLmpEpochDay = null,
+                    pregnancyDueEpochDay = null,
+                    hidePregnancyContent = hidePregnancyContent
+                )
+            }
             activeRedFlagsFlow.value = emptyList()
             refreshWidget()
         }
@@ -340,7 +437,8 @@ class FloraMainViewModel @JvmOverloads constructor(
         systolicBp: Int?,
         diastolicBp: Int?,
         privateNote: String,
-        markCycleStart: Boolean = false
+        markCycleStart: Boolean = false,
+        kickSessionElapsedMinutes: Int? = null
     ) {
         viewModelScope.launch {
             val prefs = prefsFlow.value
@@ -390,6 +488,9 @@ class FloraMainViewModel @JvmOverloads constructor(
 
             // Deterministic Red-Flag Clinical Safety Check (NEVER delegated to LLM)
             val gestWeek = dashboardState.value.pregnancyMilestone?.gestationalWeek
+            val effectiveCountry = com.example.domain.EmergencyContactProvider.resolveEffectiveCountryCode(
+                prefs.emergencyCountryOverride
+            )
             val flags = DeterministicRedFlagEngine.evaluateDailyLog(
                 lifeStage = prefs.lifeStage,
                 flowLevel = flowLevel,
@@ -400,7 +501,9 @@ class FloraMainViewModel @JvmOverloads constructor(
                 kickCount = kickCount,
                 gestationalWeek = gestWeek,
                 contractions = contractions,
-                privateNote = privateNote
+                privateNote = privateNote,
+                kickSessionElapsedMinutes = kickSessionElapsedMinutes,
+                countryCode = effectiveCountry
             )
             activeRedFlagsFlow.value = flags
             refreshWidget()
@@ -452,7 +555,11 @@ class FloraMainViewModel @JvmOverloads constructor(
     fun toggleAppointmentDone(appt: AppointmentEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             daoFlow.value?.upsertAppointment(
-                appt.copy(completed = !appt.completed, updatedAt = System.currentTimeMillis())
+                appt.copy(
+                    completed = !appt.completed,
+                    updatedAt = System.currentTimeMillis(),
+                    syncDirty = true
+                )
             )
         }
     }
@@ -460,6 +567,20 @@ class FloraMainViewModel @JvmOverloads constructor(
     fun refreshHealthConnectStatus() {
         viewModelScope.launch {
             hcGrantedFlow.value = healthConnectRepo.hasCorePermissions()
+        }
+    }
+
+    fun onHealthConnectPermissionsResult(granted: Set<String>) {
+        viewModelScope.launch {
+            hcGrantedFlow.value = healthConnectRepo.hasCorePermissions()
+            if (granted.isEmpty()) {
+                hcMessageFlow.value = "Health Connect permissions were not granted. Tap Connect to try again or use Manual Log."
+            } else {
+                val missing = healthConnectRepo.describeMissingPermissions(granted)
+                if (missing.isNotEmpty()) {
+                    hcMessageFlow.value = "Partial access granted (skipped: ${missing.joinToString(", ")})."
+                }
+            }
         }
     }
 
@@ -505,23 +626,39 @@ class FloraMainViewModel @JvmOverloads constructor(
 
     fun grantAiConsentAndGenerate() {
         viewModelScope.launch {
-            prefsStore.setAiConsent(true)
-            generateAiWellnessInsight()
+            updateProfile { it.copy(aiConsentGranted = true) }
+            generateAiWellnessInsight(consentJustGranted = true)
         }
     }
 
     fun revokeAiConsent() {
         viewModelScope.launch {
-            prefsStore.setAiConsent(false)
+            updateProfile { it.copy(aiConsentGranted = false) }
             _aiState.value = AiInsightUiState.Idle
         }
     }
 
-    fun generateAiWellnessInsight() {
+    fun generateAiWellnessInsight(consentJustGranted: Boolean = false) {
         val state = dashboardState.value
-        if (!state.prefs.aiConsentGranted) return
+        if (!consentJustGranted && !state.prefs.aiConsentGranted) return
+
+        val nowMs = System.currentTimeMillis()
+        val todayKey = EpochDateUtil.toDateKey(EpochDateUtil.todayEpochDay())
+        val quotaDecision = AiUsageQuotaPolicy.evaluate(
+            todayKey = todayKey,
+            lastQuotaDateKey = state.prefs.aiQuotaDateKey,
+            lastDailyCount = state.prefs.aiDailyCount,
+            lastRequestMs = state.prefs.aiLastRequestMs,
+            nowMs = nowMs
+        )
+        if (quotaDecision is AiQuotaDecision.Blocked) {
+            _aiState.value = AiInsightUiState.Error(quotaDecision.reason)
+            return
+        }
+        val nextDailyCount = (quotaDecision as AiQuotaDecision.Allowed).nextDailyCount
 
         viewModelScope.launch {
+            prefsStore.recordAiGeneration(todayKey, nextDailyCount, nowMs)
             _aiState.value = AiInsightUiState.Loading
 
             val recentLogs = state.logs.take(14)
@@ -594,13 +731,52 @@ class FloraMainViewModel @JvmOverloads constructor(
                 pregnancyDueEpochDay = prefs.pregnancyDueEpochDay,
                 hidePregnancyContent = prefs.hidePregnancyContent
             )
+            val isInitialRestore = prefs.lastCloudSyncMs == 0L
             val res = withContext(Dispatchers.IO) { repo.syncBidirectional(passphrase, payload) }
             res.onSuccess { summary ->
                 prefsStore.setCloudBackupOptIn(optIn = true, passphraseConfigured = true)
                 prefsStore.setLastCloudSyncMs(summary.syncedAtMs)
+                if (isInitialRestore && summary.restoredProfile != null) {
+                    val rp = summary.restoredProfile
+                    val restoredStage = enumValues<LifeStage>().firstOrNull { it.name == rp.lifeStageName }
+                    prefsStore.setCycleAndPeriodDefaults(rp.cycleLengthDefault, rp.periodLengthDefault)
+                    updateProfile { current ->
+                        val nextStage = restoredStage?.name ?: current.lifeStage
+                        val nextDue = rp.pregnancyDueEpochDay
+                        val nextLmp = nextDue?.minus(280L)
+                        current.copy(
+                            lifeStage = nextStage,
+                            pregnancyDueEpochDay = nextDue,
+                            pregnancyLmpEpochDay = nextLmp,
+                            hidePregnancyContent = rp.hidePregnancyContent
+                        )
+                    }
+                    refreshWidget()
+                }
                 _cloudSyncState.value = CloudSyncUiState.Success(summary)
             }.onFailure { err ->
                 _cloudSyncState.value = CloudSyncUiState.Error(err.localizedMessage ?: "Cloud backup failed.")
+            }
+        }
+    }
+
+    fun resetCloudBackupOnly(onDone: () -> Unit = {}) {
+        val dao = daoFlow.value ?: return
+        viewModelScope.launch {
+            _cloudSyncState.value = CloudSyncUiState.Syncing
+            val res = withContext(Dispatchers.IO) {
+                ZeroKnowledgeSyncRepository(appContext, cryptoVault, dao).resetCloudBackupOnly()
+            }
+            res.onSuccess {
+                withContext(Dispatchers.IO) { dao.markAllDirtyForFreshBackup() }
+                prefsStore.setCloudBackupOptIn(optIn = false, passphraseConfigured = false)
+                prefsStore.setLastCloudSyncMs(0L)
+                _cloudSyncState.value = CloudSyncUiState.Idle
+                onDone()
+            }.onFailure { err ->
+                _cloudSyncState.value = CloudSyncUiState.Error(
+                    err.localizedMessage ?: "Unable to reset cloud backup right now."
+                )
             }
         }
     }
@@ -622,7 +798,14 @@ class FloraMainViewModel @JvmOverloads constructor(
     }
 
     fun setUnitSystem(units: UnitSystem) {
-        viewModelScope.launch { prefsStore.setUnitSystem(units) }
+        viewModelScope.launch {
+            prefsStore.setUnitSystem(units)
+            refreshWidget()
+        }
+    }
+
+    fun setEmergencyCountryOverride(countryCode: String) {
+        viewModelScope.launch { prefsStore.setEmergencyCountryOverride(countryCode) }
     }
 
     fun setBiometricLock(enabled: Boolean) {
@@ -661,28 +844,52 @@ class FloraMainViewModel @JvmOverloads constructor(
                 goalRemindersEnabled = goalReminders,
                 medReminderEnabled = medReminders,
                 contraceptionEnabled = contraceptionReminders,
-                tipHour = reminderHour
+                tipHour = reminderHour,
+                medReminderHour = medReminderHour
             )
         }
     }
 
     fun setCommunityTosAccepted(accepted: Boolean) {
-        viewModelScope.launch { prefsStore.setCommunityTosAccepted(accepted) }
+        viewModelScope.launch {
+            updateProfile { it.copy(communityTosAccepted = accepted) }
+        }
     }
 
-    fun wipeAllLocalAndCloudData(alsoDeleteCloud: Boolean, onDone: () -> Unit) {
+    fun wipeAllLocalAndCloudData(
+        alsoDeleteCloud: Boolean,
+        onDone: () -> Unit,
+        onError: (message: String, needsReauth: Boolean) -> Unit
+    ) {
         viewModelScope.launch {
             try {
                 if (alsoDeleteCloud) {
                     val dao = daoFlow.value
-                    if (dao != null) {
-                        withContext(Dispatchers.IO) {
+                    if (dao == null) {
+                        if (Firebase.auth.currentUser != null) {
+                            onError("Local encrypted vault is not initialized; unlock or recover vault before deleting cloud data.", false)
+                            return@launch
+                        }
+                    } else {
+                        val cloudResult = withContext(Dispatchers.IO) {
                             ZeroKnowledgeSyncRepository(appContext, cryptoVault, dao).deleteAllCloudUserData()
+                        }
+                        if (cloudResult.isFailure) {
+                            val err = cloudResult.exceptionOrNull()
+                            val needsReauth = err is FirebaseAuthRecentLoginRequiredException
+                            val msg = if (needsReauth) {
+                                "For security, please re-authenticate with Google to confirm permanent account deletion."
+                            } else {
+                                err?.localizedMessage ?: "Cloud data deletion failed. Your local data was preserved; please check your connection and try again."
+                            }
+                            onError(msg, needsReauth)
+                            return@launch
                         }
                     }
                     AuthManager.signOut(appContext)
                 }
                 withContext(Dispatchers.IO) {
+                    PdfClinicalExporter.cleanupExportCache(appContext)
                     daoFlow.value?.wipeAllLocalData()
                     cryptoVault.resetLocalKeystoreAndGenerateFreshDbKey()
                 }
@@ -690,24 +897,32 @@ class FloraMainViewModel @JvmOverloads constructor(
                 activeRedFlagsFlow.value = emptyList()
                 _aiState.value = AiInsightUiState.Idle
                 _cloudSyncState.value = CloudSyncUiState.Idle
+                onDone()
             } catch (e: CancellationException) {
                 throw e
-            } finally {
-                onDone()
+            } catch (e: Exception) {
+                onError(e.localizedMessage ?: "Unable to complete data deletion.", false)
             }
         }
     }
 
     private suspend fun refreshWidget() {
-        val state = dashboardState.value
-        val todayKey = EpochDateUtil.toDateKey(EpochDateUtil.todayEpochDay())
-        val todayLog = state.logs.firstOrNull { it.dateKey == todayKey }
+        val (effectivePrefs, todayLog) = withContext(Dispatchers.IO) {
+            val settings = prefsStore.preferencesFlow.first()
+            val dao = daoFlow.value
+            val profile = dao?.getProfile()
+            val merged = mergePrefs(settings, profile)
+            val todayKey = EpochDateUtil.toDateKey(EpochDateUtil.todayEpochDay())
+            val log = dao?.getLogByDateIncludingDeleted(todayKey)
+            merged to log
+        }
         FloraWidgetUpdater.updateFromState(
             context = appContext,
-            lifeStage = state.prefs.lifeStage,
-            discreetMode = state.prefs.discreetModeEnabled,
+            lifeStage = effectivePrefs.lifeStage,
+            discreetMode = effectivePrefs.discreetModeEnabled,
+            unitSystem = effectivePrefs.unitSystem,
             waterMl = todayLog?.waterMl ?: 0,
-            waterGoalMl = state.prefs.waterGoalMl,
+            waterGoalMl = effectivePrefs.waterGoalMl,
             loggedToday = todayLog != null
         )
     }

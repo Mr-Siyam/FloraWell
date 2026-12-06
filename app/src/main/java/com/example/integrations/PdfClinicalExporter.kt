@@ -154,4 +154,14 @@ object PdfClinicalExporter {
             Result.failure(e)
         }
     }
+
+    fun cleanupExportCache(context: Context) {
+        try {
+            val exportDir = File(context.cacheDir, "exports")
+            if (exportDir.exists()) {
+                exportDir.listFiles()?.forEach { file -> file.delete() }
+            }
+        } catch (_: Exception) {
+        }
+    }
 }

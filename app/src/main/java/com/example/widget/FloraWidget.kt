@@ -28,6 +28,12 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.example.MainActivity
 import com.example.domain.LifeStage
+import com.example.domain.UnitFormatters
+import com.example.domain.UnitSystem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 object FloraWidgetUpdater {
     private const val PREFS = "florawell_widget_summary"
@@ -35,34 +41,43 @@ object FloraWidgetUpdater {
     private const val KEY_SUBTITLE = "widget_subtitle"
     private const val KEY_HYDRATION = "widget_hydration"
 
+    private val updateMutex = Mutex()
+
     suspend fun updateFromState(
         context: Context,
         lifeStage: LifeStage,
         discreetMode: Boolean,
+        unitSystem: UnitSystem = UnitSystem.METRIC,
         waterMl: Int,
         waterGoalMl: Int,
         loggedToday: Boolean
     ) {
-        val title = if (discreetMode) "Daily Notes" else "FloraWell"
-        val subtitle = when {
-            discreetMode -> if (loggedToday) "Today's check-in complete" else "Tap to add today's note"
-            lifeStage.isPregnancyStage -> "Pregnancy Care · ${if (loggedToday) "Logged today" else "Log check-in"}"
-            else -> "${lifeStage.label} · ${if (loggedToday) "Logged today" else "Tap to log"}"
-        }
-        val hydration = if (discreetMode) {
-            "Habit Progress: ${(waterMl * 100 / waterGoalMl.coerceAtLeast(1)).coerceIn(0, 100)}%"
-        } else {
-            "Hydration: $waterMl / $waterGoalMl ml"
-        }
+        updateMutex.withLock {
+            val title = if (discreetMode) "Daily Notes" else "FloraWell"
+            val subtitle = when {
+                discreetMode -> if (loggedToday) "Today's check-in complete" else "Tap to add today's note"
+                lifeStage.isPregnancyStage -> "Pregnancy Care · ${if (loggedToday) "Logged today" else "Log check-in"}"
+                else -> "${lifeStage.label} · ${if (loggedToday) "Logged today" else "Tap to log"}"
+            }
+            val hydration = if (discreetMode) {
+                "Habit Progress: ${(waterMl * 100 / waterGoalMl.coerceAtLeast(1)).coerceIn(0, 100)}%"
+            } else {
+                val intakeStr = UnitFormatters.formatWater(waterMl, unitSystem)
+                val goalStr = UnitFormatters.formatWater(waterGoalMl, unitSystem)
+                "Hydration: $intakeStr / $goalStr"
+            }
 
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_TITLE, title)
-            .putString(KEY_SUBTITLE, subtitle)
-            .putString(KEY_HYDRATION, hydration)
-            .apply()
+            withContext(Dispatchers.IO) {
+                context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TITLE, title)
+                    .putString(KEY_SUBTITLE, subtitle)
+                    .putString(KEY_HYDRATION, hydration)
+                    .commit()
+            }
 
-        FloraWidget().updateAll(context)
+            FloraWidget().updateAll(context.applicationContext)
+        }
     }
 
     fun readSummary(context: Context): Triple<String, String, String> {
@@ -70,7 +85,7 @@ object FloraWidgetUpdater {
         return Triple(
             prefs.getString(KEY_TITLE, "FloraWell") ?: "FloraWell",
             prefs.getString(KEY_SUBTITLE, "Tap to log today's check-in") ?: "Tap to log today's check-in",
-            prefs.getString(KEY_HYDRATION, "Hydration: 0 / 2000 ml") ?: "Hydration: 0 / 2000 ml"
+            prefs.getString(KEY_HYDRATION, "Hydration: 0 ml / 2000 ml") ?: "Hydration: 0 ml / 2000 ml"
         )
     }
 }

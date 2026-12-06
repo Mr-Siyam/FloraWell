@@ -74,16 +74,18 @@ object CyclePredictionEngine {
             confidenceRange = if (lifeStage == LifeStage.IRREGULAR_PCOS || lifeStage == LifeStage.PERIMENOPAUSE) 7 else 3
         }
 
+        val isIrregularStage = lifeStage == LifeStage.IRREGULAR_PCOS || lifeStage == LifeStage.PERIMENOPAUSE
         val lastStart = sortedStarts.lastOrNull() ?: (todayEpochDay - 4)
         val currentCycleDay = max(1, (todayEpochDay - lastStart + 1).toInt())
         val nextPeriodStart = lastStart + weightedLength
-        val ovulationEstimate = nextPeriodStart - 14L
+        // Never project a fixed calendar ovulation highlight in IRREGULAR_PCOS or PERIMENOPAUSE
+        val ovulationEstimate = if (isIrregularStage) null else nextPeriodStart - 14L
 
         // BBT 3-over-6 coverline thermal shift confirmation
         val bbtConfirmation = detectThreeOverSixCoverline(bbtSeriesLast30Days, lastStart)
 
         val phase = when {
-            lifeStage == LifeStage.IRREGULAR_PCOS || lifeStage == LifeStage.PERIMENOPAUSE -> {
+            isIrregularStage -> {
                 when {
                     currentCycleDay <= defaultPeriodLength -> CyclePhase.MENSTRUAL
                     bbtConfirmation.confirmed -> CyclePhase.LUTEAL
@@ -92,8 +94,8 @@ object CyclePredictionEngine {
             }
             currentCycleDay <= defaultPeriodLength -> CyclePhase.MENSTRUAL
             bbtConfirmation.confirmed -> CyclePhase.LUTEAL
-            todayEpochDay in (ovulationEstimate - 2)..(ovulationEstimate + 1) -> CyclePhase.OVULATORY
-            todayEpochDay < ovulationEstimate -> CyclePhase.FOLLICULAR
+            ovulationEstimate != null && todayEpochDay in (ovulationEstimate - 2)..(ovulationEstimate + 1) -> CyclePhase.OVULATORY
+            ovulationEstimate == null || todayEpochDay < ovulationEstimate -> CyclePhase.FOLLICULAR
             else -> CyclePhase.LUTEAL
         }
 
@@ -110,6 +112,22 @@ object CyclePredictionEngine {
         )
     }
 
+    fun formatPeriodEstimateSummary(
+        nextPeriodStartEpochDay: Long?,
+        confidenceRangeDays: Int,
+        todayEpochDay: Long = EpochDateUtil.todayEpochDay(),
+        useShortDate: Boolean = false
+    ): String? {
+        val next = nextPeriodStartEpochDay ?: return null
+        if (next < todayEpochDay) {
+            val overdue = (todayEpochDay - next).toInt()
+            val unit = if (overdue == 1) "day" else "days"
+            return "Overdue by $overdue $unit (±${confidenceRangeDays}d)"
+        }
+        val formattedDate = if (useShortDate) EpochDateUtil.formatShortDate(next) else EpochDateUtil.formatMonthDay(next)
+        return "Next period est. $formattedDate (±${confidenceRangeDays}d)"
+    }
+
     data class BbtCoverlineResult(
         val confirmed: Boolean,
         val coverlineC: Double?,
@@ -118,7 +136,7 @@ object CyclePredictionEngine {
 
     /**
      * Standard symptothermal 3-over-6 rule:
-     * 3 consecutive BBT readings >= 0.2°C above the highest of the preceding 6 temperatures.
+     * 3 consecutive days >= 0.2°C above the highest of the immediately preceding 6 consecutive baseline days.
      */
     fun detectThreeOverSixCoverline(
         bbtSeries: List<Pair<Long, Double>>,
@@ -127,15 +145,22 @@ object CyclePredictionEngine {
         val currentCyclePoints = bbtSeries
             .filter { it.first >= cycleStartEpochDay && it.second in 35.0..39.5 }
             .sortedBy { it.first }
+            .distinctBy { it.first }
 
         if (currentCyclePoints.size < 9) {
             return BbtCoverlineResult(false, null, null)
         }
 
         for (i in 6..(currentCyclePoints.size - 3)) {
-            val prevSixMax = currentCyclePoints.subList(i - 6, i).maxOf { it.second }
+            val window = currentCyclePoints.subList(i - 6, i + 3)
+            val isConsecutiveWindow = (0 until 8).all { k ->
+                window[k + 1].first == window[k].first + 1L
+            }
+            if (!isConsecutiveWindow) continue
+
+            val prevSixMax = window.subList(0, 6).maxOf { it.second }
             val coverline = prevSixMax + 0.05
-            val nextThree = currentCyclePoints.subList(i, i + 3)
+            val nextThree = window.subList(6, 9)
             if (nextThree.all { it.second >= prevSixMax + 0.2 }) {
                 return BbtCoverlineResult(
                     confirmed = true,

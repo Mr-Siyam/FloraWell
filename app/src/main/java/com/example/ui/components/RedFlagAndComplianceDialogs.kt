@@ -1,14 +1,20 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.LockReset
 import androidx.compose.material.icons.rounded.Shield
@@ -31,7 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.ClinicalRedFlag
@@ -44,6 +52,7 @@ fun RedFlagAlertDialog(
     onDismiss: () -> Unit
 ) {
     if (flags.isEmpty()) return
+    val context = LocalContext.current
     val topFlag = flags.first()
     val isUrgent = topFlag.severity != RedFlagSeverity.CLINICIAN_SOON
 
@@ -56,15 +65,24 @@ fun RedFlagAlertDialog(
                 tint = MaterialTheme.colorScheme.error
             )
         },
-        title = { Text(topFlag.title) },
+        title = {
+            Text(
+                when (topFlag.severity) {
+                    RedFlagSeverity.CRISIS_SUPPORT -> "Immediate Support Available"
+                    RedFlagSeverity.URGENT_CARE -> "Urgent Safety Alert"
+                    RedFlagSeverity.CLINICIAN_SOON -> "Health Guidance Note"
+                }
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 flags.forEach { flag ->
+                    val flagUrgent = flag.severity != RedFlagSeverity.CLINICIAN_SOON
                     Surface(
-                        color = if (isUrgent) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+                        color = if (flagUrgent) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -72,12 +90,12 @@ fun RedFlagAlertDialog(
                                 flag.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isUrgent) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                                color = if (flagUrgent) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
                             )
                             Text(
                                 flag.guidance,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (isUrgent) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                                color = if (flagUrgent) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
                             )
                         }
                     }
@@ -89,6 +107,24 @@ fun RedFlagAlertDialog(
                 )
             }
         },
+        dismissButton = if (isUrgent || topFlag.dialNumber != null) {
+            {
+                OutlinedButton(
+                    onClick = {
+                        val dialIntent = if (!topFlag.dialNumber.isNullOrBlank()) {
+                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:${topFlag.dialNumber}"))
+                        } else {
+                            Intent(Intent.ACTION_DIAL)
+                        }
+                        runCatching { context.startActivity(dialIntent) }
+                    },
+                    modifier = Modifier.testTag("red_flag_dial_button")
+                ) {
+                    Icon(Icons.Rounded.Call, contentDescription = null)
+                    Text("  ${topFlag.dialLabel ?: "Open Phone Dialer"}")
+                }
+            }
+        } else null,
         confirmButton = {
             Button(
                 onClick = onDismiss,
@@ -124,17 +160,24 @@ fun EndPregnancyDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectable(
+                            selected = selectedIsLiveBirth,
+                            role = Role.RadioButton,
+                            onClick = {
+                                selectedIsLiveBirth = true
+                                hidePregContent = false
+                            }
+                        )
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(
                         selected = selectedIsLiveBirth,
-                        onClick = {
-                            selectedIsLiveBirth = true
-                            hidePregContent = false
-                        }
+                        onClick = null
                     )
-                    Column(modifier = Modifier.padding(start = 6.dp)) {
+                    Column(modifier = Modifier.padding(start = 10.dp)) {
                         Text("Baby arrived — transition to Postpartum", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "Switches to recovery tracking, mood check-ins, and postpartum tips.",
@@ -144,17 +187,24 @@ fun EndPregnancyDialog(
                     }
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectable(
+                            selected = !selectedIsLiveBirth,
+                            role = Role.RadioButton,
+                            onClick = {
+                                selectedIsLiveBirth = false
+                                hidePregContent = true
+                            }
+                        )
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(
                         selected = !selectedIsLiveBirth,
-                        onClick = {
-                            selectedIsLiveBirth = false
-                            hidePregContent = true
-                        }
+                        onClick = null
                     )
-                    Column(modifier = Modifier.padding(start = 6.dp)) {
+                    Column(modifier = Modifier.padding(start = 10.dp)) {
                         Text("Pregnancy ended (loss or termination)", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "Moves gently to Recovery & Return, with option to hide pregnancy topics.",
@@ -163,13 +213,41 @@ fun EndPregnancyDialog(
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = hidePregContent, onCheckedChange = { hidePregContent = it })
-                    Text("Hide pregnancy articles & prompts", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = hidePregContent,
+                            role = Role.Checkbox,
+                            onValueChange = { hidePregContent = it }
+                        )
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = hidePregContent, onCheckedChange = null)
+                    Text(
+                        "Hide pregnancy articles & prompts",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(start = 10.dp)
+                    )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = eraseHistory, onCheckedChange = { eraseHistory = it })
-                    Text("Erase pregnancy-tagged logs from device", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = eraseHistory,
+                            role = Role.Checkbox,
+                            onValueChange = { eraseHistory = it }
+                        )
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = eraseHistory, onCheckedChange = null)
+                    Text(
+                        "Erase pregnancy-tagged logs from device",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(start = 10.dp)
+                    )
                 }
             }
         },
@@ -232,11 +310,24 @@ fun KeystoreRecoveryDialog(
     AlertDialog(
         onDismissRequest = {},
         icon = { Icon(Icons.Rounded.LockReset, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-        title = { Text("Encrypted Vault Needs Recovery") },
+        title = {
+            Text(
+                if (vaultStatus == VaultKeyStatus.KEYSTORE_UNAVAILABLE) {
+                    "Device Keystore Unavailable"
+                } else {
+                    "Encrypted Vault Needs Recovery"
+                }
+            )
+        },
         text = {
             Text(
-                "Your device Keystore key was invalidated (for example after an OS security reset or biometric enrollment change). " +
-                    "You can re-initialize a fresh encrypted local vault and restore later via your Zero-Knowledge Cloud Recovery Passphrase if configured."
+                if (vaultStatus == VaultKeyStatus.KEYSTORE_UNAVAILABLE) {
+                    "Your device Android Keystore could not create or access the hardware encryption key. " +
+                        "Please verify device lock-screen security is enabled or re-initialize a fresh local vault below."
+                } else {
+                    "Your device Keystore key was invalidated (for example after an OS security reset or biometric enrollment change). " +
+                        "You can re-initialize a fresh encrypted local vault and restore later via your Zero-Knowledge Cloud Recovery Passphrase if configured."
+                }
             )
         },
         confirmButton = {
@@ -278,7 +369,11 @@ fun CompliancePolicyDialog(onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    "5. Medical Disclaimer: FloraWell is an educational wellness companion—not a medical device or contraception method.",
+                    "5. Account & Web Deletion Portal: You can delete all local and cloud data in-app under Vault & Settings, or submit an out-of-app deletion request at https://florawell.app/delete-account.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "6. Medical Disclaimer: FloraWell is an educational wellness companion—not a medical device or contraception method.",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium
                 )

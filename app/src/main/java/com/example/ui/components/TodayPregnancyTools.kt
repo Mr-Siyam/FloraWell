@@ -61,30 +61,45 @@ import com.example.domain.WellnessArticle
 import com.example.ui.viewmodel.AiInsightUiState
 import kotlinx.coroutines.delay
 
+const val REDUCED_MOVEMENT_ALWAYS_WARNING =
+    "If you notice reduced movement at any time, contact your provider now"
+
 @Composable
 fun PregnancyToolsCard(
     appointments: List<AppointmentEntity>,
+    gestationalWeek: Int?,
     initialKickCount: Int,
     initialContractions: List<ContractionEntry>,
-    onSaveKickCount: (Int) -> Unit,
+    onSaveKickCount: (kicks: Int, elapsedMinutes: Int) -> Unit,
     onSaveContractions: (List<ContractionEntry>) -> Unit,
     onAddAppointment: (title: String, epochDay: Long, timeLabel: String, notes: String) -> Unit,
     onToggleAppointment: (AppointmentEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSetDueDate: ((Long) -> Unit)? = null
 ) {
     var kickCount by remember(initialKickCount) { mutableIntStateOf(initialKickCount) }
     var kickSessionStartMs by remember { mutableLongStateOf(0L) }
     var elapsedSec by remember { mutableIntStateOf(0) }
+    var escalatedAtTwoHours by remember(initialKickCount) { mutableStateOf(false) }
+    var kickSessionMessage by remember { mutableStateOf<String?>(null) }
 
     var contractions by remember(initialContractions) { mutableStateOf(initialContractions) }
     var activeContractionStartMs by remember { mutableLongStateOf(0L) }
     var activeContractionSec by remember { mutableIntStateOf(0) }
     var showAddAppt by remember { mutableStateOf(false) }
+    var showSetDueDateDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(kickSessionStartMs) {
         if (kickSessionStartMs > 0L) {
             while (true) {
-                elapsedSec = ((System.currentTimeMillis() - kickSessionStartMs) / 1000L).toInt()
+                val nextElapsed = ((System.currentTimeMillis() - kickSessionStartMs) / 1000L).toInt()
+                elapsedSec = nextElapsed
+                if (!escalatedAtTwoHours && nextElapsed >= 7200 && kickCount < 10 && (gestationalWeek ?: 0) >= 28) {
+                    escalatedAtTwoHours = true
+                    kickSessionStartMs = 0L
+                    onSaveKickCount(kickCount, 120)
+                    break
+                }
                 delay(1000L)
             }
         }
@@ -120,7 +135,7 @@ fun PregnancyToolsCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Fetal Kick Counter", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 "Logged today: $kickCount kicks • Elapsed ${elapsedSec / 60}m ${elapsedSec % 60}s",
@@ -132,29 +147,103 @@ fun PregnancyToolsCard(
                             Icon(Icons.Rounded.CheckCircle, contentDescription = "10 kicks reached", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
+                    if (gestationalWeek == null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth().testTag("kick_due_date_missing_prompt")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Due date not set — set due date to enable 28-week kick checks.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                TextButton(
+                                    onClick = { showSetDueDateDialog = true },
+                                    modifier = Modifier.testTag("kick_set_due_date_button")
+                                ) {
+                                    Text("Set Due Date")
+                                }
+                            }
+                        }
+                    } else if (gestationalWeek < 28) {
+                        Text(
+                            "Week $gestationalWeek: formal 2-hour kick counting is recommended starting at week 28.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                if (kickSessionStartMs == 0L) kickSessionStartMs = System.currentTimeMillis()
+                                if (kickSessionStartMs == 0L) {
+                                    kickSessionStartMs = System.currentTimeMillis()
+                                    escalatedAtTwoHours = false
+                                }
+                                kickSessionMessage = null
                                 val next = kickCount + 1
                                 kickCount = next
-                                onSaveKickCount(next)
+                                if (next >= 10) {
+                                    kickSessionStartMs = 0L
+                                    onSaveKickCount(next, elapsedSec / 60)
+                                }
                             },
                             modifier = Modifier.weight(1f).testTag("increment_kick_button")
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null)
                             Text("  Log Kick ($kickCount)")
                         }
+                        if (kickCount in 1..9) {
+                            OutlinedButton(
+                                onClick = {
+                                    val elapsedMin = elapsedSec / 60
+                                    kickSessionStartMs = 0L
+                                    if (elapsedSec < 7200) {
+                                        kickSessionMessage = "Keep counting toward 10 kicks over a full 2-hour window. $REDUCED_MOVEMENT_ALWAYS_WARNING."
+                                        onSaveKickCount(kickCount, elapsedMin)
+                                    } else {
+                                        kickSessionMessage = null
+                                        onSaveKickCount(kickCount, elapsedMin.coerceAtLeast(120))
+                                    }
+                                },
+                                modifier = Modifier.testTag("finish_kick_session_button")
+                            ) {
+                                Text("Finish")
+                            }
+                        }
                         OutlinedButton(
                             onClick = {
                                 kickCount = 0
                                 kickSessionStartMs = 0L
                                 elapsedSec = 0
+                                escalatedAtTwoHours = false
+                                kickSessionMessage = null
                             }
                         ) {
                             Text("Reset")
                         }
                     }
+                    kickSessionMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.testTag("kick_counter_early_finish_note")
+                        )
+                    }
+                    Text(
+                        text = REDUCED_MOVEMENT_ALWAYS_WARNING,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("kick_always_contact_warning")
+                    )
                 }
             }
 
@@ -257,6 +346,59 @@ fun PregnancyToolsCard(
             }
         )
     }
+
+    if (showSetDueDateDialog) {
+        SetDueDateDialog(
+            onDismiss = { showSetDueDateDialog = false },
+            onSaveDueEpochDay = { dueEpoch ->
+                onSetDueDate?.invoke(dueEpoch)
+                showSetDueDateDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+fun SetDueDateDialog(
+    onDismiss: () -> Unit,
+    onSaveDueEpochDay: (Long) -> Unit
+) {
+    var weeksPregnantInput by remember { mutableStateOf("28") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Set Pregnancy Due Date") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Enter your current gestational weeks (4–42) to calculate your estimated due date and enable 28-week kick-count milestones.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = weeksPregnantInput,
+                    onValueChange = { weeksPregnantInput = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Current Weeks Pregnant") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("due_date_weeks_input")
+                )
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val weeks = (weeksPregnantInput.toIntOrNull() ?: 28).coerceIn(4, 42)
+                    val dueEpoch = EpochDateUtil.todayEpochDay() + (40 - weeks) * 7L
+                    onSaveDueEpochDay(dueEpoch)
+                },
+                modifier = Modifier.testTag("save_due_date_dialog_button")
+            ) {
+                Text("Save Due Date")
+            }
+        }
+    )
 }
 
 @Composable

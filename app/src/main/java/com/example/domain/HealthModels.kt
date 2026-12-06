@@ -64,7 +64,9 @@ data class ClinicalRedFlag(
     val severity: RedFlagSeverity,
     val title: String,
     val guidance: String,
-    val actionLabel: String
+    val actionLabel: String,
+    val dialNumber: String? = null,
+    val dialLabel: String? = null
 )
 
 data class CyclePrediction(

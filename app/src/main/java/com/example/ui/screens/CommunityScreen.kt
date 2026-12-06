@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -73,6 +76,7 @@ import com.example.data.remote.AuthManager.authStateFlow
 import com.example.data.remote.CommunityPost
 import com.example.data.remote.CommunityRepository
 import com.example.data.remote.CommunityTopic
+import com.example.domain.EmergencyContactProvider
 import com.example.ui.viewmodel.CommunityFeedUiState
 import com.example.ui.viewmodel.CommunityViewModel
 import com.google.firebase.Firebase
@@ -83,6 +87,7 @@ import kotlinx.coroutines.launch
 fun CommunityScreen(
     communityTosAccepted: Boolean,
     onAcceptTos: () -> Unit,
+    emergencyCountryOverride: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -187,7 +192,11 @@ fun CommunityScreen(
                 }
             }
         )
-        AuthenticatedCommunityContent(viewModel = communityVm, modifier = modifier)
+        AuthenticatedCommunityContent(
+            viewModel = communityVm,
+            emergencyCountryOverride = emergencyCountryOverride,
+            modifier = modifier
+        )
     }
 }
 
@@ -195,8 +204,13 @@ fun CommunityScreen(
 @Composable
 private fun AuthenticatedCommunityContent(
     viewModel: CommunityViewModel,
+    emergencyCountryOverride: String = "",
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val effectiveCountry = remember(emergencyCountryOverride) {
+        EmergencyContactProvider.resolveEffectiveCountryCode(emergencyCountryOverride)
+    }
     val feedState by viewModel.feedState.collectAsStateWithLifecycle()
     val selectedTopic by viewModel.selectedTopic.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMore.collectAsStateWithLifecycle()
@@ -378,7 +392,7 @@ private fun AuthenticatedCommunityContent(
         PostComposerDialog(
             onDismiss = { showComposer = false },
             onPublish = { topic, title, body ->
-                viewModel.createPost(topic, title, body) { showComposer = false }
+                viewModel.createPost(topic, title, body, effectiveCountry) { showComposer = false }
             }
         )
     }
@@ -422,7 +436,7 @@ private fun AuthenticatedCommunityContent(
                         modifier = Modifier.weight(1f)
                     )
                     Button(onClick = {
-                        viewModel.addReply(post.id, replyText) { replyText = "" }
+                        viewModel.addReply(post.id, replyText, effectiveCountry) { replyText = "" }
                     }) {
                         Text("Send")
                     }
@@ -432,15 +446,28 @@ private fun AuthenticatedCommunityContent(
     }
 
     reportingPost?.let { post ->
-        var reason by remember { mutableStateOf("Harmful medical misinformation") }
+        val reasonOptions = remember {
+            listOf(
+                "MEDICAL_MISINFO" to "Harmful medical misinformation",
+                "HARASSMENT" to "Harassment or abuse",
+                "PII" to "Personal contact info",
+                "SPAM" to "Spam or solicitation",
+                "SELF_HARM" to "Self-harm concern"
+            )
+        }
+        var reasonCode by remember { mutableStateOf("MEDICAL_MISINFO") }
         var details by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { reportingPost = null },
             title = { Text("Report Anonymous Post") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Harmful medical misinformation", "Harassment or abuse", "Personal contact info / Spam").forEach { r ->
-                        FilterChip(selected = reason == r, onClick = { reason = r }, label = { Text(r) })
+                    reasonOptions.forEach { (code, label) ->
+                        FilterChip(
+                            selected = reasonCode == code,
+                            onClick = { reasonCode = code },
+                            label = { Text(label) }
+                        )
                     }
                     OutlinedTextField(value = details, onValueChange = { details = it }, label = { Text("Optional context") })
                 }
@@ -448,7 +475,7 @@ private fun AuthenticatedCommunityContent(
             dismissButton = { OutlinedButton(onClick = { reportingPost = null }) { Text("Cancel") } },
             confirmButton = {
                 Button(onClick = {
-                    viewModel.reportPost(post, reason, details)
+                    viewModel.reportPost(post, reasonCode, details)
                     reportingPost = null
                 }) { Text("Submit Report") }
             }
@@ -456,10 +483,29 @@ private fun AuthenticatedCommunityContent(
     }
 
     crisisAlert?.let { msg ->
+        val helplines = remember(effectiveCountry) { EmergencyContactProvider.forLocale(effectiveCountry) }
+        val dialTarget = helplines.crisisNumber ?: helplines.emergencyNumber
+        val dialLabel = helplines.crisisLabel ?: helplines.emergencyLabel
         AlertDialog(
             onDismissRequest = { viewModel.dismissCrisisAlert() },
             title = { Text("Support Is Available 24/7") },
             text = { Text(msg) },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        val intent = if (!dialTarget.isNullOrBlank()) {
+                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialTarget"))
+                        } else {
+                            Intent(Intent.ACTION_DIAL)
+                        }
+                        runCatching { context.startActivity(intent) }
+                    },
+                    modifier = Modifier.testTag("community_crisis_dial_button")
+                ) {
+                    Icon(Icons.Rounded.Call, contentDescription = null)
+                    Text("  $dialLabel")
+                }
+            },
             confirmButton = {
                 Button(onClick = { viewModel.dismissCrisisAlert() }) { Text("Close") }
             }

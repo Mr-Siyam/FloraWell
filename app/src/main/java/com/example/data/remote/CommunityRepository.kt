@@ -250,7 +250,8 @@ class CommunityRepository(private val db: FirebaseFirestore) {
     suspend fun createAnonymousPost(
         topic: CommunityTopic,
         title: String,
-        body: String
+        body: String,
+        countryCode: String = java.util.Locale.getDefault().country
     ): Result<String> {
         val cleanTitle = title.trim()
         val cleanBody = body.trim()
@@ -260,7 +261,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         if (cleanBody.length !in 10..2000) {
             return Result.failure(IllegalArgumentException("Post body must be 10 to 2000 characters."))
         }
-        val scan = DeterministicRedFlagEngine.scanCommunityText(cleanTitle, cleanBody)
+        val scan = DeterministicRedFlagEngine.scanCommunityText(cleanTitle, cleanBody, countryCode)
         if (scan.blockedReason != null) {
             return Result.failure(CommunitySafetyException(scan.blockedForCrisis, scan.blockedReason))
         }
@@ -318,12 +319,16 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun addAnonymousReply(postId: String, body: String): Result<Unit> {
+    suspend fun addAnonymousReply(
+        postId: String,
+        body: String,
+        countryCode: String = java.util.Locale.getDefault().country
+    ): Result<Unit> {
         val cleanBody = body.trim()
         if (cleanBody.length !in 2..1000) {
             return Result.failure(IllegalArgumentException("Reply must be 2 to 1000 characters."))
         }
-        val scan = DeterministicRedFlagEngine.scanCommunityText("", cleanBody)
+        val scan = DeterministicRedFlagEngine.scanCommunityText("", cleanBody, countryCode)
         if (scan.blockedReason != null) {
             return Result.failure(CommunitySafetyException(scan.blockedForCrisis, scan.blockedReason))
         }
@@ -340,6 +345,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
             val batch = db.batch()
             val replyRef = db.collection("community_posts").document(postId).collection("replies").document(replyId)
             val authoredRef = db.collection("users").document(uid).collection("community_authored").document(replyId)
+            val rateRef = db.collection("users").document(uid).collection("community_meta").document("rate_limit")
             val postRef = db.collection("community_posts").document(postId)
 
             batch.set(
@@ -357,10 +363,12 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                 mapOf(
                     "targetId" to replyId,
                     "targetType" to "REPLY",
+                    "postId" to postId,
                     "postToken" to token,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
+            batch.set(rateRef, mapOf("lastPostAt" to FieldValue.serverTimestamp()))
             batch.update(
                 postRef,
                 mapOf(
@@ -379,14 +387,24 @@ class CommunityRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun supportPost(postId: String): Result<Unit> {
-        return try {
+        val uid = try {
             requireUserId()
-            db.collection("community_posts").document(postId).update(
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        return try {
+            val batch = db.batch()
+            val postRef = db.collection("community_posts").document(postId)
+            val supportRef = postRef.collection("supports").document(uid)
+            batch.set(supportRef, mapOf("createdAt" to FieldValue.serverTimestamp()))
+            batch.update(
+                postRef,
                 mapOf(
                     "supportCount" to FieldValue.increment(1L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -452,6 +470,8 @@ class CommunityRepository(private val db: FirebaseFirestore) {
         return try {
             val batch = db.batch()
             val reportRef = db.collection("moderation_reports").document(reportId)
+            val postRef = db.collection("community_posts").document(post.id)
+            val postReporterRef = postRef.collection("reports").document(uid)
             batch.set(
                 reportRef,
                 mapOf(
@@ -463,6 +483,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
+            batch.set(postReporterRef, mapOf("createdAt" to FieldValue.serverTimestamp()))
             val newReportCount = post.reportCount + 1L
             val postUpdate = mutableMapOf<String, Any>(
                 "reportCount" to newReportCount,
@@ -471,7 +492,7 @@ class CommunityRepository(private val db: FirebaseFirestore) {
             if (newReportCount >= 3L) {
                 postUpdate["hiddenByModeration"] = true
             }
-            batch.update(db.collection("community_posts").document(post.id), postUpdate)
+            batch.update(postRef, postUpdate)
             batch.commit().await()
             // Also locally hide via blocked token for immediate reporter relief
             blockPostToken(post.postToken)

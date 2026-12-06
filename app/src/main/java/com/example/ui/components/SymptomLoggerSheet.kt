@@ -95,7 +95,9 @@ fun SymptomLoggerSheet(
         diastolicBp: Int?,
         privateNote: String,
         markCycleStart: Boolean
-    ) -> Unit
+    ) -> Unit,
+    gestationalWeek: Int? = null,
+    onSetDueDate: ((Long) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val initialFlow = enumValues<FlowLevel>().firstOrNull { it.name == existingLog?.flowLevel } ?: FlowLevel.NONE
@@ -139,6 +141,7 @@ fun SymptomLoggerSheet(
     var systolicInput by remember { mutableStateOf(existingLog?.systolicBp?.toString() ?: "") }
     var diastolicInput by remember { mutableStateOf(existingLog?.diastolicBp?.toString() ?: "") }
     var privateNote by remember { mutableStateOf(existingLog?.privateNote ?: "") }
+    var showDueDateDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -350,9 +353,39 @@ fun SymptomLoggerSheet(
                             label = { Text("Kick Count") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).testTag("logger_kick_count_input")
                         )
                     }
+                }
+                if (lifeStage.isPregnancyStage) {
+                    if (gestationalWeek == null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().testTag("logger_kick_due_date_prompt"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Due date not set — set due date to enable 28-week kick-count alerts.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (onSetDueDate != null) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = { showDueDateDialog = true },
+                                    modifier = Modifier.testTag("logger_set_due_date_button")
+                                ) {
+                                    Text("Set Due Date")
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = REDUCED_MOVEMENT_ALWAYS_WARNING,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("logger_kick_always_contact_warning")
+                    )
                 }
             }
 
@@ -420,5 +453,15 @@ fun SymptomLoggerSheet(
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    if (showDueDateDialog) {
+        SetDueDateDialog(
+            onDismiss = { showDueDateDialog = false },
+            onSaveDueEpochDay = { dueEpoch ->
+                onSetDueDate?.invoke(dueEpoch)
+                showDueDateDialog = false
+            }
+        )
     }
 }

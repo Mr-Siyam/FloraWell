@@ -28,6 +28,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isModerator() {
+      return isSignedIn() && request.auth.token.moderator == true;
+    }
+
     function isValidTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
     }
@@ -36,7 +40,7 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100 &&
              data.kdfSaltBase64 is string && data.kdfSaltBase64.size() >= 8 && data.kdfSaltBase64.size() <= 128 &&
-             data.kdfIterations is int && data.kdfIterations >= 10000 && data.kdfIterations <= 1000000 &&
+             data.kdfIterations is int && data.kdfIterations >= 600000 && data.kdfIterations <= 1000000 &&
              data.keyCheckCiphertext is string && data.keyCheckCiphertext.size() >= 8 && data.keyCheckCiphertext.size() <= 512 &&
              data.keyCheckIv is string && data.keyCheckIv.size() >= 8 && data.keyCheckIv.size() <= 64 &&
              data.encryptedProfileBlob is string && data.encryptedProfileBlob.size() >= 4 && data.encryptedProfileBlob.size() <= 65536 &&
@@ -46,11 +50,11 @@ service cloud.firestore {
     }
 
     function isValidEncryptedBackupRecord(data) {
-      return data.recordType in ['HEALTH_LOG', 'CYCLE_RECORD', 'PREGNANCY_EVENT'] &&
+      return data.recordType in ['HEALTH_LOG', 'CYCLE_RECORD', 'PREGNANCY_EVENT', 'WEARABLE_METRIC', 'APPOINTMENT'] &&
              data.ciphertext is string && data.ciphertext.size() >= 4 && data.ciphertext.size() <= 65536 &&
              data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64 &&
-             data.salt is string && data.salt.size() >= 4 && data.salt.size() <= 128 &&
-             data.kdfIterations is int && data.kdfIterations >= 10000 && data.kdfIterations <= 1000000 &&
+             (!('salt' in data) || (data.salt is string && data.salt.size() >= 4 && data.salt.size() <= 128)) &&
+             (!('kdfIterations' in data) || (data.kdfIterations is int && (data.kdfIterations >= 600000 || data.kdfIterations == 100000 || data.kdfIterations == 310000) && data.kdfIterations <= 1000000)) &&
              data.clientUpdatedAtMs is int && data.clientUpdatedAtMs > 0 &&
              (!('deletedAtMs' in data) || (data.deletedAtMs is int && data.deletedAtMs > 0)) &&
              isValidTimestamp(data.createdAt) &&
@@ -61,6 +65,10 @@ service cloud.firestore {
       return data.targetId is string && isValidId(data.targetId) &&
              data.targetType in ['POST', 'REPLY'] &&
              data.postToken is string && data.postToken.size() >= 8 && data.postToken.size() <= 64 &&
+             (
+               (data.targetType == 'POST' && !('postId' in data)) ||
+               (data.targetType == 'REPLY' && 'postId' in data && data.postId is string && isValidId(data.postId))
+             ) &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -139,8 +147,8 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(recordId) &&
                          incoming().keys().hasAll([
-                           'recordType', 'ciphertext', 'iv', 'salt',
-                           'kdfIterations', 'clientUpdatedAtMs', 'createdAt', 'updatedAt'
+                           'recordType', 'ciphertext', 'iv',
+                           'clientUpdatedAtMs', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
                            'recordType', 'ciphertext', 'iv', 'salt',
@@ -166,7 +174,7 @@ service cloud.firestore {
                          isValidId(targetId) &&
                          incoming().targetId == targetId &&
                          incoming().keys().hasAll(['targetId', 'targetType', 'postToken', 'createdAt']) &&
-                         incoming().keys().hasOnly(['targetId', 'targetType', 'postToken', 'createdAt']) &&
+                         incoming().keys().hasOnly(['targetId', 'targetType', 'postId', 'postToken', 'createdAt']) &&
                          isValidCommunityAuthoredRef(incoming());
         allow delete: if isOwner(userId) && isValidId(targetId);
       }
@@ -184,7 +192,6 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['lastPostAt']) &&
                          isValidTimestamp(incoming().lastPostAt) &&
                          request.time >= existing().lastPostAt + duration.value(5, 's');
-        allow delete: if isOwner(userId) && metaId == 'rate_limit';
       }
 
       match /blocked_tokens/{tokenId} {
@@ -232,23 +239,47 @@ service cloud.firestore {
                        incoming().postAlias == existing().postAlias &&
                        incoming().avatarHueIndex == existing().avatarHueIndex && (
                          (
-                           // Action 1: Community support/reply/report counter update
+                           // Action 1a: Per-user support (+1 once per UID)
                            incoming().topic == existing().topic &&
                            incoming().title == existing().title &&
                            incoming().body == existing().body &&
-                           incoming().supportCount >= existing().supportCount &&
-                           incoming().supportCount <= existing().supportCount + 1 &&
-                           incoming().replyCount >= existing().replyCount &&
-                           incoming().replyCount <= existing().replyCount + 1 &&
-                           incoming().reportCount >= existing().reportCount &&
-                           incoming().reportCount <= existing().reportCount + 1 &&
+                           incoming().supportCount == existing().supportCount + 1 &&
+                           incoming().replyCount == existing().replyCount &&
+                           incoming().reportCount == existing().reportCount &&
+                           incoming().hiddenByModeration == existing().hiddenByModeration &&
+                           !exists(/databases/$(database)/documents/community_posts/$(postId)/supports/$(request.auth.uid)) &&
+                           existsAfter(/databases/$(database)/documents/community_posts/$(postId)/supports/$(request.auth.uid)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['supportCount', 'updatedAt'])
+                         ) ||
+                         (
+                           // Action 1b: Per-user report (+1 once per UID, auto-hide at >= 3)
+                           incoming().topic == existing().topic &&
+                           incoming().title == existing().title &&
+                           incoming().body == existing().body &&
+                           incoming().supportCount == existing().supportCount &&
+                           incoming().replyCount == existing().replyCount &&
+                           incoming().reportCount == existing().reportCount + 1 &&
                            (
-                             incoming().hiddenByModeration == existing().hiddenByModeration ||
+                             (incoming().reportCount < 3 && incoming().hiddenByModeration == existing().hiddenByModeration) ||
                              (incoming().reportCount >= 3 && incoming().hiddenByModeration == true)
                            ) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'supportCount', 'replyCount', 'reportCount', 'hiddenByModeration', 'updatedAt'
-                           ])
+                           !exists(/databases/$(database)/documents/community_posts/$(postId)/reports/$(request.auth.uid)) &&
+                           existsAfter(/databases/$(database)/documents/community_posts/$(postId)/reports/$(request.auth.uid)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['reportCount', 'hiddenByModeration', 'updatedAt'])
+                         ) ||
+                         (
+                           // Action 1c: Reply counter (+1 alongside reply creation & rate_limit check)
+                           incoming().topic == existing().topic &&
+                           incoming().title == existing().title &&
+                           incoming().body == existing().body &&
+                           incoming().supportCount == existing().supportCount &&
+                           incoming().replyCount == existing().replyCount + 1 &&
+                           incoming().reportCount == existing().reportCount &&
+                           incoming().hiddenByModeration == existing().hiddenByModeration &&
+                           existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_meta/rate_limit) &&
+                           getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_meta/rate_limit).data.lastPostAt == incoming().updatedAt &&
+                           incoming().updatedAt == request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'updatedAt'])
                          ) ||
                          (
                            // Action 2: Anonymous author edit verified via private ownership doc
@@ -267,6 +298,22 @@ service cloud.firestore {
                        isValidId(postId) &&
                        exists(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(postId));
 
+      match /supports/{uid} {
+        allow get: if isOwner(uid) || isModerator();
+        allow list: if isModerator();
+        allow create: if isOwner(uid) &&
+                         incoming().keys().hasOnly(['createdAt']) &&
+                         isValidTimestamp(incoming().createdAt);
+      }
+
+      match /reports/{uid} {
+        allow get: if isOwner(uid) || isModerator();
+        allow list: if isModerator();
+        allow create: if isOwner(uid) &&
+                         incoming().keys().hasOnly(['createdAt']) &&
+                         isValidTimestamp(incoming().createdAt);
+      }
+
       match /replies/{replyId} {
         allow get: if isSignedIn() && isValidId(replyId) && existing().hiddenByModeration == false;
         allow list: if isSignedIn() && existing().hiddenByModeration == false;
@@ -283,7 +330,10 @@ service cloud.firestore {
                          incoming().hiddenByModeration == false &&
                          exists(/databases/$(database)/documents/community_posts/$(postId)) &&
                          existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId)) &&
-                         getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId)).data.postToken == incoming().replyToken;
+                         getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId)).data.postToken == incoming().replyToken &&
+                         getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId)).data.targetType == 'REPLY' &&
+                         getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId)).data.postId == postId &&
+                         existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/community_meta/rate_limit);
         allow delete: if isSignedIn() &&
                          isValidId(replyId) &&
                          exists(/databases/$(database)/documents/users/$(request.auth.uid)/community_authored/$(replyId));
@@ -291,8 +341,8 @@ service cloud.firestore {
     }
 
     match /moderation_reports/{reportId} {
-      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterUid == request.auth.uid;
-      allow list: if isSignedIn() && existing().reporterUid == request.auth.uid;
+      allow get: if isModerator() || (isSignedIn() && isValidId(reportId) && existing().reporterUid == request.auth.uid);
+      allow list: if isModerator() || (isSignedIn() && existing().reporterUid == request.auth.uid);
       allow create: if isSignedIn() &&
                        isValidId(reportId) &&
                        incoming().keys().hasAll([

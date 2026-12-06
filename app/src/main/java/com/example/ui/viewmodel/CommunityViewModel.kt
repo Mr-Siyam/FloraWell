@@ -55,7 +55,7 @@ class CommunityViewModel(
         .catch { error ->
             val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
             if (fsErr == null && error is CancellationException) throw error
-            Log.w(TAG, "Failed observing blocked tokens", fsErr ?: error)
+            Log.w(TAG, "Failed observing blocked tokens: ${(fsErr ?: error)::class.simpleName}")
             emit(emptySet())
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
@@ -64,7 +64,7 @@ class CommunityViewModel(
         .catch { error ->
             val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
             if (fsErr == null && error is CancellationException) throw error
-            Log.w(TAG, "Failed observing authored IDs", fsErr ?: error)
+            Log.w(TAG, "Failed observing authored IDs: ${(fsErr ?: error)::class.simpleName}")
             emit(emptySet())
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
@@ -89,7 +89,7 @@ class CommunityViewModel(
                 .firstOrNull()
             if (firestoreError == null && error is CancellationException) throw error
             val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing community feed", rootError)
+            Log.w(TAG, "Error observing community feed: ${rootError::class.simpleName}")
             emit(CommunityFeedUiState.Error(rootError.message ?: "Unable to load community posts."))
         }
         .stateIn(
@@ -109,7 +109,7 @@ class CommunityViewModel(
         .catch { error ->
             val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
             if (fsErr == null && error is CancellationException) throw error
-            Log.w(TAG, "Error observing replies", fsErr ?: error)
+            Log.w(TAG, "Error observing replies: ${(fsErr ?: error)::class.simpleName}")
             emit(emptyList())
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -136,9 +136,15 @@ class CommunityViewModel(
         }
     }
 
-    fun createPost(topic: CommunityTopic, title: String, body: String, onSuccess: () -> Unit) {
+    fun createPost(
+        topic: CommunityTopic,
+        title: String,
+        body: String,
+        countryCode: String = java.util.Locale.getDefault().country,
+        onSuccess: () -> Unit
+    ) {
         viewModelScope.launch {
-            val res = repository.createAnonymousPost(topic, title, body)
+            val res = repository.createAnonymousPost(topic, title, body, countryCode)
             res.onSuccess { alias ->
                 _statusBanner.value = "Published anonymously as $alias"
                 onSuccess()
@@ -152,9 +158,14 @@ class CommunityViewModel(
         }
     }
 
-    fun addReply(postId: String, body: String, onSuccess: () -> Unit) {
+    fun addReply(
+        postId: String,
+        body: String,
+        countryCode: String = java.util.Locale.getDefault().country,
+        onSuccess: () -> Unit
+    ) {
         viewModelScope.launch {
-            val res = repository.addAnonymousReply(postId, body)
+            val res = repository.addAnonymousReply(postId, body, countryCode)
             res.onSuccess {
                 _statusBanner.value = "Anonymous reply posted."
                 onSuccess()

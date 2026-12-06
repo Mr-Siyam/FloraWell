@@ -94,12 +94,12 @@ object AuthManager {
                 Result.failure(IllegalStateException("Unexpected credential type"))
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            Log.w(TAG, "Google Sign-In cancelled: ${e::class.simpleName}")
             Result.failure(e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Google Sign-In failed", e)
+            Log.e(TAG, "Google Sign-In failed: ${e::class.simpleName}")
             Result.failure(e)
         }
     }
@@ -109,7 +109,7 @@ object AuthManager {
             try {
                 CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to clear credential state: ${e.message}")
+                Log.w(TAG, "Failed to clear credential state: ${e::class.simpleName}")
             } finally {
                 Firebase.auth.signOut()
             }

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
@@ -36,10 +38,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
+import com.example.domain.UnitSystem
 import com.example.integrations.HealthConnectAvailability
 import com.example.ui.components.BbtCoverlineChartCard
 import com.example.ui.components.CycleLengthTrendCard
@@ -53,11 +57,12 @@ import com.example.ui.viewmodel.FloraDashboardState
 fun TrendsScreen(
     state: FloraDashboardState,
     requiredHcPermissions: Set<String>,
-    onHealthConnectPermissionsResult: () -> Unit,
+    onHealthConnectPermissionsResult: (Set<String>) -> Unit,
     onSyncWearables: () -> Unit,
     onSaveManualWearable: (steps: Int, hrBpm: Int?, sleepHours: Double?, bbtC: Double?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var selectedTimeframe by remember { mutableStateOf(TrendsTimeframe.D30) }
     var showManualDialog by remember { mutableStateOf(false) }
 
@@ -65,7 +70,7 @@ fun TrendsScreen(
         rememberLauncherForActivityResult(
             contract = PermissionController.createRequestPermissionResultContract()
         ) { granted ->
-            onHealthConnectPermissionsResult()
+            onHealthConnectPermissionsResult(granted)
             if (granted.isNotEmpty()) {
                 onSyncWearables()
             }
@@ -109,7 +114,7 @@ fun TrendsScreen(
                     val statusDesc = when (state.healthConnectAvailability) {
                         HealthConnectAvailability.AVAILABLE ->
                             if (state.healthConnectGranted) {
-                                "Connected: reads steps, heart rate, sleep, menstruation, and BBT (including historical & background windows)."
+                                "Connected: reads steps, heart rate, sleep, and basal body temperature on demand."
                             } else {
                                 "Available on this device. Grant read access to import wearable activity, sleep, heart rate, and BBT."
                             }
@@ -134,21 +139,47 @@ fun TrendsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (state.healthConnectAvailability == HealthConnectAvailability.AVAILABLE) {
-                            Button(
-                                onClick = {
-                                    if (state.healthConnectGranted) onSyncWearables()
-                                    else hcPermissionLauncher?.launch(requiredHcPermissions)
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("sync_wearables_button")
-                            ) {
-                                Icon(Icons.Rounded.Sync, contentDescription = null)
-                                Text(if (state.healthConnectGranted) "  Sync Now" else "  Connect")
+                        when (state.healthConnectAvailability) {
+                            HealthConnectAvailability.AVAILABLE -> {
+                                Button(
+                                    onClick = {
+                                        if (state.healthConnectGranted) onSyncWearables()
+                                        else hcPermissionLauncher?.launch(requiredHcPermissions)
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("sync_wearables_button")
+                                ) {
+                                    Icon(Icons.Rounded.Sync, contentDescription = null)
+                                    Text(if (state.healthConnectGranted) "  Sync Now" else "  Connect")
+                                }
                             }
+                            HealthConnectAvailability.UPDATE_REQUIRED -> {
+                                Button(
+                                    onClick = {
+                                        val marketIntent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("market://details?id=com.google.android.apps.healthdata")
+                                        )
+                                        val webIntent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.apps.healthdata")
+                                        )
+                                        runCatching { context.startActivity(marketIntent) }
+                                            .onFailure { runCatching { context.startActivity(webIntent) } }
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("update_health_connect_button")
+                                ) {
+                                    Text("Update Health Connect")
+                                }
+                            }
+                            HealthConnectAvailability.UNAVAILABLE -> {}
                         }
                         OutlinedButton(
                             onClick = { showManualDialog = true },
@@ -203,6 +234,7 @@ fun TrendsScreen(
 
     if (showManualDialog) {
         ManualWearableDialog(
+            unitSystem = state.prefs.unitSystem,
             onDismiss = { showManualDialog = false },
             onSave = { steps, hr, sleep, bbt ->
                 onSaveManualWearable(steps, hr, sleep, bbt)
@@ -214,6 +246,7 @@ fun TrendsScreen(
 
 @Composable
 private fun ManualWearableDialog(
+    unitSystem: UnitSystem,
     onDismiss: () -> Unit,
     onSave: (steps: Int, hrBpm: Int?, sleepHours: Double?, bbtC: Double?) -> Unit
 ) {
@@ -221,6 +254,11 @@ private fun ManualWearableDialog(
     var hrInput by remember { mutableStateOf("68") }
     var sleepInput by remember { mutableStateOf("7.5") }
     var bbtInput by remember { mutableStateOf("") }
+    val bbtLabel = if (unitSystem == UnitSystem.IMPERIAL) {
+        "Morning BBT (°F, optional)"
+    } else {
+        "Morning BBT (°C, optional)"
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -251,7 +289,7 @@ private fun ManualWearableDialog(
                 OutlinedTextField(
                     value = bbtInput,
                     onValueChange = { bbtInput = it },
-                    label = { Text("Morning BBT (°C, optional)") },
+                    label = { Text(bbtLabel) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true
                 )
@@ -261,11 +299,15 @@ private fun ManualWearableDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val rawBbt = bbtInput.toDoubleOrNull()
+                    val bbtCelsius = rawBbt?.let { v ->
+                        if (unitSystem == UnitSystem.IMPERIAL) (v - 32.0) * 5.0 / 9.0 else v
+                    }
                     onSave(
                         stepsInput.toIntOrNull() ?: 0,
                         hrInput.toIntOrNull(),
                         sleepInput.toDoubleOrNull(),
-                        bbtInput.toDoubleOrNull()
+                        bbtCelsius
                     )
                 },
                 modifier = Modifier.testTag("save_manual_wearable_button")

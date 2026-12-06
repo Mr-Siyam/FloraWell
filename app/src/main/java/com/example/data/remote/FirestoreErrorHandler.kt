@@ -1,11 +1,8 @@
 package com.example.data.remote
 
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
-import org.json.JSONArray
 import org.json.JSONObject
 
 enum class OperationType(val value: String) {
@@ -15,6 +12,15 @@ enum class OperationType(val value: String) {
     LIST("list"),
     GET("get"),
     WRITE("write")
+}
+
+private fun sanitizeCollectionName(path: String?): String {
+    if (path.isNullOrBlank()) return "unknown"
+    val segments = path.trim('/').split('/').filter { it.isNotBlank() }
+    if (segments.isEmpty()) return "unknown"
+    // Extract collection segments (even indices: 0, 2, 4...) so document IDs / UIDs never reach logs
+    val collections = segments.filterIndexed { index, _ -> index % 2 == 0 }
+    return collections.lastOrNull() ?: segments.first()
 }
 
 fun handleFirestoreError(
@@ -27,31 +33,18 @@ fun handleFirestoreError(
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
-    val currentUser = Firebase.auth.currentUser
-
-    val providerInfoList = currentUser?.providerData?.map { provider ->
-        JSONObject().apply {
-            put("providerId", provider.providerId)
-            put("email", provider.email)
-        }
-    } ?: emptyList()
-
-    val authInfoJson = JSONObject().apply {
-        put("userId", currentUser?.uid)
-        put("email", currentUser?.email)
-        put("emailVerified", currentUser?.isEmailVerified)
-        put("tenantId", currentUser?.tenantId)
-        put("providerInfo", JSONArray(providerInfoList))
-    }
+    val errorCode = (rootError as? FirebaseFirestoreException)?.code?.name
+        ?: rootError::class.simpleName
+        ?: "UNKNOWN"
+    val collection = sanitizeCollectionName(path)
 
     val errorInfoJson = JSONObject().apply {
-        put("error", rootError.message ?: rootError.toString())
+        put("errorCode", errorCode)
         put("operationType", operationType.value)
-        put("path", path)
-        put("authInfo", authInfoJson)
+        put("collection", collection)
     }
 
     val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    Log.e("FirestoreError", jsonString)
     return jsonString
 }

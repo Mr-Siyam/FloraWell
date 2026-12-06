@@ -52,7 +52,10 @@ data class WearableMetricEntity(
     val sleepMinutes: Int? = null,
     val bbtCelsius: Double? = null,
     val source: String = "Manual",
-    val syncedAtMs: Long = System.currentTimeMillis()
+    val syncedAtMs: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null,
+    val syncDirty: Boolean = true
 )
 
 @Serializable
@@ -65,5 +68,22 @@ data class AppointmentEntity(
     val notes: String = "",
     val completed: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val syncDirty: Boolean = true
+)
+
+@Serializable
+@Entity(tableName = "user_profile")
+data class ProfileEntity(
+    @PrimaryKey val id: Int = 1,
+    val onboardingCompleted: Boolean = false,
+    val lifeStage: String = "REGULAR_CYCLE",
+    val pregnancyLmpEpochDay: Long? = null,
+    val pregnancyDueEpochDay: Long? = null,
+    val hidePregnancyContent: Boolean = false,
+    val gdprConsentAcceptedAt: Long = 0L,
+    val usHealthConsentAcceptedAt: Long = 0L,
+    val aiConsentGranted: Boolean = false,
+    val communityTosAccepted: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
 )

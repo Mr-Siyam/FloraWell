@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AppointmentEntity
 import com.example.domain.ContractionEntry
+import com.example.domain.CyclePredictionEngine
 import com.example.domain.EpochDateUtil
 import com.example.domain.FlowLevel
 import com.example.domain.LifeStage
@@ -77,11 +78,12 @@ fun TodayScreen(
     onRequestAiConsent: () -> Unit,
     onRefreshAi: () -> Unit,
     onRevokeAi: () -> Unit,
-    onSavePregnancyKicks: (Int) -> Unit,
+    onSavePregnancyKicks: (kicks: Int, elapsedMinutes: Int) -> Unit,
     onSavePregnancyContractions: (List<ContractionEntry>) -> Unit,
     onAddAppointment: (title: String, epochDay: Long, timeLabel: String, notes: String) -> Unit,
     onToggleAppointment: (AppointmentEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSetDueDate: ((Long) -> Unit)? = null
 ) {
     val todayEpoch = remember { EpochDateUtil.todayEpochDay() }
     val todayKey = remember(todayEpoch) { EpochDateUtil.toDateKey(todayEpoch) }
@@ -96,6 +98,7 @@ fun TodayScreen(
 
     var showStageDialog by remember { mutableStateOf(false) }
     var readingArticle by remember { mutableStateOf<WellnessArticle?>(null) }
+    var showHeroSetDueDateDialog by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize()
@@ -149,7 +152,8 @@ fun TodayScreen(
                             state = state,
                             onSwitchToCycle = { onSwitchStage(LifeStage.REGULAR_CYCLE) },
                             onSwitchToPregnancy = { onSwitchStage(LifeStage.PREGNANCY) },
-                            onRequestEndPregnancy = onRequestEndPregnancy
+                            onRequestEndPregnancy = onRequestEndPregnancy,
+                            onRequestSetDueDate = { showHeroSetDueDateDialog = true }
                         )
                         DailyGoalsCard(
                             waterMl = todayLog?.waterMl ?: 0,
@@ -167,12 +171,14 @@ fun TodayScreen(
                         if (state.prefs.lifeStage.isPregnancyStage) {
                             PregnancyToolsCard(
                                 appointments = state.appointments,
+                                gestationalWeek = state.pregnancyMilestone?.gestationalWeek,
                                 initialKickCount = todayLog?.kickCount ?: 0,
                                 initialContractions = todayContractions,
                                 onSaveKickCount = onSavePregnancyKicks,
                                 onSaveContractions = onSavePregnancyContractions,
                                 onAddAppointment = onAddAppointment,
-                                onToggleAppointment = onToggleAppointment
+                                onToggleAppointment = onToggleAppointment,
+                                onSetDueDate = onSetDueDate
                             )
                         }
                         AiWellnessInsightCard(
@@ -193,7 +199,8 @@ fun TodayScreen(
                     state = state,
                     onSwitchToCycle = { onSwitchStage(LifeStage.REGULAR_CYCLE) },
                     onSwitchToPregnancy = { onSwitchStage(LifeStage.PREGNANCY) },
-                    onRequestEndPregnancy = onRequestEndPregnancy
+                    onRequestEndPregnancy = onRequestEndPregnancy,
+                    onRequestSetDueDate = { showHeroSetDueDateDialog = true }
                 )
                 DailyGoalsCard(
                     waterMl = todayLog?.waterMl ?: 0,
@@ -206,12 +213,14 @@ fun TodayScreen(
                 if (state.prefs.lifeStage.isPregnancyStage) {
                     PregnancyToolsCard(
                         appointments = state.appointments,
+                        gestationalWeek = state.pregnancyMilestone?.gestationalWeek,
                         initialKickCount = todayLog?.kickCount ?: 0,
                         initialContractions = todayContractions,
                         onSaveKickCount = onSavePregnancyKicks,
                         onSaveContractions = onSavePregnancyContractions,
                         onAddAppointment = onAddAppointment,
-                        onToggleAppointment = onToggleAppointment
+                        onToggleAppointment = onToggleAppointment,
+                        onSetDueDate = onSetDueDate
                     )
                 }
                 AiWellnessInsightCard(
@@ -251,6 +260,16 @@ fun TodayScreen(
             onDismiss = { readingArticle = null }
         )
     }
+
+    if (showHeroSetDueDateDialog) {
+        com.example.ui.components.SetDueDateDialog(
+            onDismiss = { showHeroSetDueDateDialog = false },
+            onSaveDueEpochDay = { dueEpoch ->
+                onSetDueDate?.invoke(dueEpoch)
+                showHeroSetDueDateDialog = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -258,7 +277,8 @@ private fun HeroRhythmCard(
     state: FloraDashboardState,
     onSwitchToCycle: () -> Unit,
     onSwitchToPregnancy: () -> Unit,
-    onRequestEndPregnancy: () -> Unit
+    onRequestEndPregnancy: () -> Unit,
+    onRequestSetDueDate: () -> Unit = {}
 ) {
     val isPreg = state.prefs.lifeStage.isPregnancyStage
     val milestone = state.pregnancyMilestone
@@ -306,6 +326,17 @@ private fun HeroRhythmCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.9f)
                         )
+                    } else if (isPreg) {
+                        Text(
+                            "Pregnancy Mode • Due Date Needed",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = Color.White
+                        )
+                        Text(
+                            "Set your due date to track weekly milestones & kick checks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.9f)
+                        )
                     } else {
                         Text(
                             if (state.prefs.lifeStage == LifeStage.POSTPARTUM) "Postpartum Care"
@@ -313,9 +344,13 @@ private fun HeroRhythmCard(
                             style = MaterialTheme.typography.headlineSmall,
                             color = Color.White
                         )
-                        val sub = state.prediction.nextPeriodStartEpochDay?.let { next ->
-                            "Next period est. ${EpochDateUtil.formatMonthDay(next)} (±${state.prediction.confidenceRangeDays}d)"
-                        } ?: state.prediction.phase.summary
+                        val todayEpochHero = remember { EpochDateUtil.todayEpochDay() }
+                        val sub = CyclePredictionEngine.formatPeriodEstimateSummary(
+                            nextPeriodStartEpochDay = state.prediction.nextPeriodStartEpochDay,
+                            confidenceRangeDays = state.prediction.confidenceRangeDays,
+                            todayEpochDay = todayEpochHero,
+                            useShortDate = false
+                        ) ?: state.prediction.phase.summary
                         Text(sub, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.9f))
                     }
                 }
@@ -323,9 +358,21 @@ private fun HeroRhythmCard(
 
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    if (isPreg && milestone != null) milestone.developmentNote else state.prediction.phase.summary,
+                    when {
+                        isPreg && milestone != null -> milestone.developmentNote
+                        isPreg -> "Set your estimated due date to unlock trimester tracking and 28-week kick-count milestones."
+                        else -> state.prediction.phase.summary
+                    },
                     style = MaterialTheme.typography.bodyMedium
                 )
+                if (isPreg && milestone == null) {
+                    OutlinedButton(
+                        onClick = onRequestSetDueDate,
+                        modifier = Modifier.testTag("hero_set_due_date_button")
+                    ) {
+                        Text("Set Due Date")
+                    }
+                }
                 if (isPreg && milestone != null) {
                     LinearProgressIndicator(
                         progress = { milestone.progressFraction },

@@ -8,7 +8,6 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.BasalBodyTemperatureRecord
 import androidx.health.connect.client.records.HeartRateRecord
-import androidx.health.connect.client.records.MenstruationFlowRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.request.AggregateRequest
@@ -17,6 +16,9 @@ import androidx.health.connect.client.time.TimeRangeFilter
 import com.example.data.local.WearableMetricEntity
 import com.example.domain.EpochDateUtil
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 
 enum class HealthConnectAvailability {
@@ -32,9 +34,7 @@ class HealthConnectRepository(private val context: Context) {
         add(HealthPermission.getReadPermission(HeartRateRecord::class))
         add(HealthPermission.getReadPermission(SleepSessionRecord::class))
         add(HealthPermission.getReadPermission(BasalBodyTemperatureRecord::class))
-        add(HealthPermission.getReadPermission(MenstruationFlowRecord::class))
         add(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY)
-        add(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
     }
 
     fun checkAvailability(): HealthConnectAvailability {
@@ -54,15 +54,27 @@ class HealthConnectRepository(private val context: Context) {
             val client = HealthConnectClient.getOrCreate(context)
             client.permissionController.getGrantedPermissions()
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to query Health Connect permissions", e)
+            Log.w(TAG, "Unable to query Health Connect permissions: ${e::class.simpleName}")
             emptySet()
         }
     }
 
     suspend fun hasCorePermissions(): Boolean {
         val granted = getGrantedPermissions()
-        return HealthPermission.getReadPermission(StepsRecord::class) in granted &&
-            HealthPermission.getReadPermission(HeartRateRecord::class) in granted
+        return HealthPermission.getReadPermission(StepsRecord::class) in granted ||
+            HealthPermission.getReadPermission(HeartRateRecord::class) in granted ||
+            HealthPermission.getReadPermission(SleepSessionRecord::class) in granted ||
+            HealthPermission.getReadPermission(BasalBodyTemperatureRecord::class) in granted
+    }
+
+    fun describeMissingPermissions(granted: Set<String>): List<String> {
+        val missing = mutableListOf<String>()
+        if (HealthPermission.getReadPermission(StepsRecord::class) !in granted) missing.add("Steps")
+        if (HealthPermission.getReadPermission(HeartRateRecord::class) !in granted) missing.add("Heart Rate")
+        if (HealthPermission.getReadPermission(SleepSessionRecord::class) !in granted) missing.add("Sleep")
+        if (HealthPermission.getReadPermission(BasalBodyTemperatureRecord::class) !in granted) missing.add("BBT")
+        if (HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY !in granted) missing.add("History (>30d)")
+        return missing
     }
 
     suspend fun syncLastDays(daysBack: Int = 30): Result<List<WearableMetricEntity>> {
@@ -76,6 +88,13 @@ class HealthConnectRepository(private val context: Context) {
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
+    private fun toLocalEpochDay(instant: Instant, zoneOffset: ZoneOffset?, fallbackZone: ZoneId): Long {
+        val zone: ZoneId = zoneOffset ?: fallbackZone
+        val date = instant.atZone(zone).toLocalDate()
+        return EpochDateUtil.toEpochDay(date.year, date.monthValue, date.dayOfMonth)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
     private suspend fun syncLastDaysApi26(daysBack: Int): Result<List<WearableMetricEntity>> {
         return try {
             val client = HealthConnectClient.getOrCreate(context)
@@ -83,60 +102,77 @@ class HealthConnectRepository(private val context: Context) {
             val canReadHistory = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
             val effectiveDays = if (canReadHistory) daysBack.coerceIn(1, 90) else daysBack.coerceIn(1, 29)
 
+            val systemZone = ZoneId.systemDefault()
+            val todayLocal = LocalDate.now(systemZone)
             val now = Instant.now()
-            val todayEpochDay = EpochDateUtil.todayEpochDay()
-            val startRange = now.minus(effectiveDays.toLong(), ChronoUnit.DAYS)
+            val startRange = todayLocal.minusDays(effectiveDays.toLong()).atStartOfDay(systemZone).toInstant()
 
             val bbtByEpochDay = mutableMapOf<Long, Double>()
             if (HealthPermission.getReadPermission(BasalBodyTemperatureRecord::class) in granted) {
-                val bbtResponse = client.readRecords(
-                    ReadRecordsRequest(
-                        BasalBodyTemperatureRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startRange, now)
+                var pageToken: String? = null
+                do {
+                    val bbtResponse = client.readRecords(
+                        ReadRecordsRequest(
+                            BasalBodyTemperatureRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(startRange, now),
+                            pageToken = pageToken
+                        )
                     )
-                )
-                bbtResponse.records.forEach { record ->
-                    val epochDay = record.time.epochSecond / 86_400L
-                    bbtByEpochDay[epochDay] = record.temperature.inCelsius
-                }
+                    bbtResponse.records.forEach { record ->
+                        val epochDay = toLocalEpochDay(record.time, record.zoneOffset, systemZone)
+                        bbtByEpochDay[epochDay] = record.temperature.inCelsius
+                    }
+                    pageToken = bbtResponse.pageToken
+                } while (pageToken != null)
             }
 
             val hrByEpochDay = mutableMapOf<Long, MutableList<Long>>()
             if (HealthPermission.getReadPermission(HeartRateRecord::class) in granted) {
-                val hrResponse = client.readRecords(
-                    ReadRecordsRequest(
-                        HeartRateRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startRange, now)
+                var pageToken: String? = null
+                do {
+                    val hrResponse = client.readRecords(
+                        ReadRecordsRequest(
+                            HeartRateRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(startRange, now),
+                            pageToken = pageToken
+                        )
                     )
-                )
-                hrResponse.records.forEach { record ->
-                    val epochDay = record.startTime.epochSecond / 86_400L
-                    val list = hrByEpochDay.getOrPut(epochDay) { mutableListOf() }
-                    record.samples.forEach { list.add(it.beatsPerMinute) }
-                }
+                    hrResponse.records.forEach { record ->
+                        val epochDay = toLocalEpochDay(record.startTime, record.startZoneOffset, systemZone)
+                        val list = hrByEpochDay.getOrPut(epochDay) { mutableListOf() }
+                        record.samples.forEach { list.add(it.beatsPerMinute) }
+                    }
+                    pageToken = hrResponse.pageToken
+                } while (pageToken != null)
             }
 
             val sleepMinutesByDay = mutableMapOf<Long, Int>()
             if (HealthPermission.getReadPermission(SleepSessionRecord::class) in granted) {
-                val sleepResponse = client.readRecords(
-                    ReadRecordsRequest(
-                        SleepSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startRange, now)
+                var pageToken: String? = null
+                do {
+                    val sleepResponse = client.readRecords(
+                        ReadRecordsRequest(
+                            SleepSessionRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(startRange, now),
+                            pageToken = pageToken
+                        )
                     )
-                )
-                sleepResponse.records.forEach { record ->
-                    val epochDay = record.endTime.epochSecond / 86_400L
-                    val mins = ChronoUnit.MINUTES.between(record.startTime, record.endTime).toInt().coerceAtLeast(0)
-                    sleepMinutesByDay[epochDay] = (sleepMinutesByDay[epochDay] ?: 0) + mins
-                }
+                    sleepResponse.records.forEach { record ->
+                        val epochDay = toLocalEpochDay(record.endTime, record.endZoneOffset, systemZone)
+                        val mins = ChronoUnit.MINUTES.between(record.startTime, record.endTime).toInt().coerceAtLeast(0)
+                        sleepMinutesByDay[epochDay] = (sleepMinutesByDay[epochDay] ?: 0) + mins
+                    }
+                    pageToken = sleepResponse.pageToken
+                } while (pageToken != null)
             }
 
             val results = mutableListOf<WearableMetricEntity>()
             val canReadSteps = HealthPermission.getReadPermission(StepsRecord::class) in granted
             for (offset in 0 until effectiveDays) {
-                val epochDay = todayEpochDay - offset
-                val dayStart = Instant.ofEpochSecond(epochDay * 86_400L)
-                val dayEnd = dayStart.plus(1, ChronoUnit.DAYS)
+                val targetDate = todayLocal.minusDays(offset.toLong())
+                val epochDay = EpochDateUtil.toEpochDay(targetDate.year, targetDate.monthValue, targetDate.dayOfMonth)
+                val dayStart = targetDate.atStartOfDay(systemZone).toInstant()
+                val dayEnd = targetDate.plusDays(1).atStartOfDay(systemZone).toInstant()
                 val steps = if (canReadSteps) {
                     val agg = client.aggregate(
                         AggregateRequest(
@@ -168,7 +204,7 @@ class HealthConnectRepository(private val context: Context) {
             }
             Result.success(results)
         } catch (e: Exception) {
-            Log.e(TAG, "Health Connect sync failed", e)
+            Log.e(TAG, "Health Connect sync failed: ${e::class.simpleName}")
             Result.failure(e)
         }
     }
